@@ -14,7 +14,7 @@ name: Build IPA
 #   CERT_P12_PASSWORD   password of the .p12
 #   PROVISIONING_PROFILES_TAR_BASE64
 #                       base64 of a tar containing profiles/*.mobileprovision,
-#                       produced by ~/foqos-signing/create_profiles.py
+#                       produced by create_profiles.py alongside your signing material
 #
 # Signing is manual on purpose. xcodebuild's automatic signing provisions
 # through developerservices2.apple.com, which answers 403 for this account's
