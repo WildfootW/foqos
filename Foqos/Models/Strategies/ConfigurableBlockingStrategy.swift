@@ -26,7 +26,6 @@ final class ConfigurableBlockingStrategy: BlockingStrategy {
   var onErrorMessage: ((String) -> Void)?
 
   private let nfcScanner = NFCScannerUtil()
-  private let appBlocker = AppBlockerUtil()
 
   init() {}
 
@@ -159,7 +158,12 @@ final class ConfigurableBlockingStrategy: BlockingStrategy {
     tag: String,
     forceStart: Bool
   ) {
-    let method = profile.method
+    // Any number of profiles can run at once, but each only once.
+    guard !profile.sessions.contains(where: { $0.isActive }) else {
+      onErrorMessage?("\(profile.name) is already running.")
+      return
+    }
+
     let session = BlockedProfileSession.createSession(
       in: context,
       withTag: tag,
@@ -167,26 +171,21 @@ final class ConfigurableBlockingStrategy: BlockingStrategy {
       forceStart: forceStart
     )
 
+    // The extensions act on the stored snapshot, so it has to be current
+    // before anything is scheduled against it.
+    BlockedProfiles.updateSnapshot(for: profile)
     let snapshot = BlockedProfiles.getSnapshot(for: profile)
 
-    switch method.enforcement {
-    case .blockImmediately:
-      appBlocker.activateRestrictions(for: snapshot)
-    case .usageAllowance:
-      // Nothing is blocked yet; the monitor shields the apps once the
-      // allowance runs out.
-      UsageLimitScheduler.begin(for: snapshot)
-    }
+    SessionEnforcement.begin(
+      for: snapshot,
+      sessionId: session.id,
+      startedAt: session.startTime
+    )
 
-    if case .grantByButton(_, let maxCount) = method.interruption {
-      SoftUnblockGrantScheduler.stopAll()
-      SoftUnblockGrantStore.beginSession(
-        sessionId: session.id,
-        profileId: profile.id,
-        maximumUnblockCount: maxCount,
-        allowanceResetIntervalInHours: nil,
-        startedAt: session.startTime
-      )
+    // Without this nothing ever ends a session that is meant to run out on
+    // its own while the app is closed.
+    if profile.method.autoEnd.minutes != nil {
+      DeviceActivityCenterUtil.startStrategyTimerActivity(for: profile)
     }
 
     onSessionCreation?(.started(session))
@@ -303,9 +302,8 @@ final class ConfigurableBlockingStrategy: BlockingStrategy {
   private func end(context: ModelContext, session: BlockedProfileSession) {
     let profile = session.blockedProfile
 
-    SoftUnblockGrantScheduler.stopAll(sessionId: session.id)
-    SoftUnblockGrantStore.endSession(sessionId: session.id)
-    UsageLimitScheduler.end(profileId: profile.id)
+    // Scoped to this profile: anything else that is running keeps running.
+    SessionEnforcement.end(profileId: profile.id)
 
     session.endSession()
     do {
@@ -314,7 +312,6 @@ final class ConfigurableBlockingStrategy: BlockingStrategy {
       onErrorMessage?("Failed to save the completed session.")
     }
 
-    appBlocker.deactivateRestrictions()
     onSessionCreation?(.ended(profile))
   }
 }

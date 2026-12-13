@@ -35,13 +35,14 @@ enum SoftUnblockGrantScheduler {
     try center.startMonitoring(activityName, during: schedule)
   }
 
-  static func stopAll(sessionId: String? = nil) {
+  /// Stops grant expiry monitors: all of them, or only one profile's.
+  static func stopAll(profileId: UUID? = nil) {
     let center = DeviceActivityCenter()
     let prefix = "\(activityId):"
     let activities = center.activities.filter { activity in
       guard activity.rawValue.hasPrefix(prefix) else { return false }
-      guard let sessionId else { return true }
-      return identifiers(from: activity)?.sessionId == sessionId
+      guard let profileId else { return true }
+      return identifiers(from: activity)?.profileId == profileId
     }
 
     guard !activities.isEmpty else { return }

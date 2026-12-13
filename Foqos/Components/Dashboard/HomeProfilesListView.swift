@@ -2,10 +2,10 @@ import SwiftUI
 
 struct HomeProfilesListView: View {
   let profiles: [BlockedProfiles]
-  let isBlocking: Bool
-  let activeSessionProfileId: UUID?
-  let elapsedTime: TimeInterval
-  let isPauseActive: Bool
+  /// Any number of profiles can be running; each row is judged on its own.
+  let activeProfileIds: Set<UUID>
+  let elapsedTime: (BlockedProfiles) -> TimeInterval
+  let isPauseActive: (BlockedProfiles) -> Bool
   let onManageTapped: () -> Void
   let onStartTapped: (BlockedProfiles) -> Void
   let onStopTapped: (BlockedProfiles) -> Void
@@ -25,10 +25,9 @@ struct HomeProfilesListView: View {
         ForEach(Array(profiles.enumerated()), id: \.element.id) { index, profile in
           HomeProfileRow(
             profile: profile,
-            isBlocking: isBlocking,
-            isActive: profile.id == activeSessionProfileId,
-            elapsedTime: elapsedTime,
-            isPauseActive: isPauseActive,
+            isActive: activeProfileIds.contains(profile.id),
+            elapsedTime: elapsedTime(profile),
+            isPauseActive: isPauseActive(profile),
             onStartTapped: {
               onStartTapped(profile)
             },
@@ -63,7 +62,6 @@ struct HomeProfilesListView: View {
 
 private struct HomeProfileRow: View {
   let profile: BlockedProfiles
-  let isBlocking: Bool
   let isActive: Bool
   let elapsedTime: TimeInterval
   let isPauseActive: Bool
@@ -76,8 +74,9 @@ private struct HomeProfileRow: View {
     !DeviceLayoutUtil.hasCompactEffectiveWidth
   }
 
+  /// Other profiles running is no reason not to start this one.
   private var canStart: Bool {
-    !isBlocking
+    !isActive
   }
 
   private var canStop: Bool {

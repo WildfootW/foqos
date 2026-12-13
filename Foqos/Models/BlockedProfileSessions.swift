@@ -108,12 +108,12 @@ class BlockedProfileSession {
     let breakStartTime = date
 
     if blockedProfile.allowMultipleBreaks {
-      SharedData.resetBreak()
+      SharedData.resetBreak(for: blockedProfile.id)
       self.breakStartTime = nil
       self.breakEndTime = nil
     }
 
-    SharedData.setBreakStartTime(date: breakStartTime)
+    SharedData.setBreakStartTime(date: breakStartTime, for: blockedProfile.id)
     self.breakStartTime = breakStartTime
   }
 
@@ -127,10 +127,10 @@ class BlockedProfileSession {
         usedBreakDurationInSeconds + completedDuration
       )
       usedBreakDurationInSeconds = updatedUsedDuration
-      SharedData.setUsedBreakDurationInSeconds(updatedUsedDuration)
+      SharedData.setUsedBreakDurationInSeconds(updatedUsedDuration, for: blockedProfile.id)
     }
 
-    SharedData.setBreakEndTime(date: breakEndTime)
+    SharedData.setBreakEndTime(date: breakEndTime, for: blockedProfile.id)
     self.breakEndTime = breakEndTime
   }
 
@@ -153,25 +153,24 @@ class BlockedProfileSession {
   func startPause() {
     let pauseStartTime = Date()
 
-    SharedData.setPauseStartTime(date: pauseStartTime)
+    SharedData.setPauseStartTime(date: pauseStartTime, for: blockedProfile.id)
     self.pauseStartTime = pauseStartTime
   }
 
   func endPause() {
     let pauseEndTime = Date()
 
-    SharedData.setPauseEndTime(date: pauseEndTime)
+    SharedData.setPauseEndTime(date: pauseEndTime, for: blockedProfile.id)
     self.pauseEndTime = pauseEndTime
   }
 
   func endSession() {
     let endTime = Date()
 
-    // Set the end time in shared data in case its being saved
-    SharedData.setEndTime(date: endTime)
     self.endTime = endTime
 
-    SharedData.flushActiveSession()
+    // Only this profile's slot is cleared; other profiles may still be running.
+    SharedData.flushActiveSession(for: blockedProfile.id)
   }
 
   func toSnapshot() -> SharedData.SessionSnapshot {
@@ -190,16 +189,16 @@ class BlockedProfileSession {
     )
   }
 
-  static func mostRecentActiveSession(in context: ModelContext)
-    -> BlockedProfileSession?
-  {
-    var descriptor = FetchDescriptor<BlockedProfileSession>(
+  /// Every session that has not ended, newest first. Several profiles can be
+  /// running at once, so this is a list; a profile appears at most once once
+  /// `StrategyManager` has reconciled it.
+  static func activeSessions(in context: ModelContext) -> [BlockedProfileSession] {
+    let descriptor = FetchDescriptor<BlockedProfileSession>(
       predicate: #Predicate { $0.endTime == nil },
       sortBy: [SortDescriptor(\.startTime, order: .reverse)]
     )
-    descriptor.fetchLimit = 1
 
-    return try? context.fetch(descriptor).first
+    return (try? context.fetch(descriptor)) ?? []
   }
 
   static func createSession(

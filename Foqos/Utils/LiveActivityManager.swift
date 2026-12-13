@@ -2,19 +2,14 @@ import ActivityKit
 import Foundation
 import SwiftUI
 
+/// One Live Activity per running profile.
+///
+/// Nothing is remembered here: the system's own list of activities is the
+/// record, and each activity carries the id of the profile it belongs to.
 class LiveActivityManager: ObservableObject {
-  // Published property for live activity reference
-  @Published var currentActivity: Activity<FoqosWidgetAttributes>?
-
-  // Use AppStorage for persisting the activity ID across app launches
-  @AppStorage("com.foqos.currentActivityId") private var storedActivityId: String = ""
-
   static let shared = LiveActivityManager()
 
-  private init() {
-    // Try to restore existing activity on initialization
-    restoreExistingActivity()
-  }
+  private init() {}
 
   private var isSupported: Bool {
     if #available(iOS 16.1, *) {
@@ -23,34 +18,9 @@ class LiveActivityManager: ObservableObject {
     return false
   }
 
-  // Save activity ID using AppStorage
-  private func saveActivityId(_ id: String) {
-    storedActivityId = id
-  }
-
-  // Remove activity ID from AppStorage
-  private func removeActivityId() {
-    storedActivityId = ""
-  }
-
-  // Restore existing activity from system if available
-  private func restoreExistingActivity() {
-    guard isSupported else { return }
-
-    // Check if we have a saved activity ID
-    if !storedActivityId.isEmpty {
-      if let existingActivity = Activity<FoqosWidgetAttributes>.activities.first(where: {
-        $0.id == storedActivityId
-      }) {
-        // Found the existing activity
-        self.currentActivity = existingActivity
-        print("Restored existing Live Activity with ID: \(existingActivity.id)")
-      } else {
-        // The activity no longer exists, clean up the stored ID
-        print("No existing activity found with saved ID, removing reference")
-        removeActivityId()
-      }
-    }
+  private func activity(for profileId: UUID) -> Activity<FoqosWidgetAttributes>? {
+    let id = profileId.uuidString
+    return Activity<FoqosWidgetAttributes>.activities.first { $0.attributes.profileId == id }
   }
 
   func startSessionActivity(session: BlockedProfileSession) {
@@ -60,27 +30,28 @@ class LiveActivityManager: ObservableObject {
       return
     }
 
-    // Check if we can restore an existing activity first
-    if currentActivity == nil {
-      restoreExistingActivity()
-    }
+    let profile = session.blockedProfile
 
-    // Check if we already have an activity running
-    if currentActivity != nil {
+    // Check if this profile already has an activity running
+    if activity(for: profile.id) != nil {
       print("Live Activity is already running, will update instead")
       updateSessionActivity(session: session)
       return
     }
 
-    if session.blockedProfile.enableLiveActivity == false {
+    if profile.enableLiveActivity == false {
       print("Activity is disabled for profile")
       return
     }
 
     // Create and start the activity
-    let profileName = session.blockedProfile.name
+    let profileName = profile.name
     let message = FocusMessages.getRandomMessage()
-    let attributes = FoqosWidgetAttributes(name: profileName, message: message)
+    let attributes = FoqosWidgetAttributes(
+      name: profileName,
+      message: message,
+      profileId: profile.id.uuidString
+    )
     let contentState = makeContentState(for: session)
     let activityContent = ActivityContent(
       state: contentState,
@@ -93,19 +64,14 @@ class LiveActivityManager: ObservableObject {
         content: activityContent,
         pushType: nil
       )
-      currentActivity = activity
-
-      saveActivityId(activity.id)
       print("Started Live Activity with ID: \(activity.id) for profile: \(profileName)")
-      return
     } catch {
       print("Error starting Live Activity: \(error.localizedDescription)")
-      return
     }
   }
 
   func updateSessionActivity(session: BlockedProfileSession) {
-    guard let activity = currentActivity else {
+    guard let activity = activity(for: session.blockedProfile.id) else {
       print("No Live Activity to update")
       return
     }
@@ -123,48 +89,42 @@ class LiveActivityManager: ObservableObject {
   }
 
   func updateBreakState(session: BlockedProfileSession) {
-    guard let activity = currentActivity else {
-      print("No Live Activity to update for break state")
-      return
-    }
-
-    let updatedState = makeContentState(for: session)
-    let updatedContent = ActivityContent(
-      state: updatedState,
-      staleDate: updatedState.expectedEndTime
-    )
-
-    Task {
-      await activity.update(updatedContent)
-      print("Updated Live Activity break state: \(session.isBreakActive)")
-    }
+    updateSessionActivity(session: session)
   }
 
   func updatePauseState(session: BlockedProfileSession) {
-    guard let activity = currentActivity else {
-      print("No Live Activity to update for pause state")
-      return
-    }
-
-    let updatedState = makeContentState(for: session)
-    let updatedContent = ActivityContent(
-      state: updatedState,
-      staleDate: updatedState.expectedEndTime
-    )
-
-    Task {
-      await activity.update(updatedContent)
-      print("Updated Live Activity pause state: \(session.isPauseActive)")
-    }
+    updateSessionActivity(session: session)
   }
 
-  func endSessionActivity() {
-    guard let activity = currentActivity else {
+  func endSessionActivity(profileId: UUID) {
+    guard let activity = activity(for: profileId) else {
       print("No Live Activity to end")
       return
     }
 
-    // End the activity
+    end(activity)
+  }
+
+  /// Ends every activity whose profile is not in the given set. A session
+  /// can end while the app is in the background, where its activity cannot
+  /// be reached; this catches up. It also sweeps away activities from builds
+  /// that did not record which profile they belonged to.
+  func endActivities(exceptFor activeProfileIds: Set<UUID>) {
+    guard isSupported else { return }
+
+    for activity in Activity<FoqosWidgetAttributes>.activities {
+      if let profileId = activity.attributes.profileId,
+        let uuid = UUID(uuidString: profileId),
+        activeProfileIds.contains(uuid)
+      {
+        continue
+      }
+
+      end(activity)
+    }
+  }
+
+  private func end(_ activity: Activity<FoqosWidgetAttributes>) {
     let completedState = FoqosWidgetAttributes.ContentState(
       startTime: Date.now
     )
@@ -176,10 +136,6 @@ class LiveActivityManager: ObservableObject {
       )
       print("Ended Live Activity")
     }
-
-    // Remove the stored activity ID when ending the activity
-    removeActivityId()
-    currentActivity = nil
   }
 
   private func makeContentState(for session: BlockedProfileSession)

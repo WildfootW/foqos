@@ -15,7 +15,7 @@ class ShieldActionExtension: ShieldActionDelegate {
   ) {
     handle(
       action: action,
-      resource: .application(application),
+      target: .application(application),
       completionHandler: completionHandler
     )
   }
@@ -35,32 +35,29 @@ class ShieldActionExtension: ShieldActionDelegate {
   ) {
     handle(
       action: action,
-      resource: .category(category),
+      target: .category(category),
       completionHandler: completionHandler
     )
   }
 
   private func handle(
     action: ShieldAction,
-    resource: SoftUnblockResource,
+    target: ShieldResolver.Target,
     completionHandler: @escaping (ShieldActionResponse) -> Void
   ) {
+    // Asks the same question the shield's configuration asked when it chose
+    // what to draw, so the button acts for the profile it was labelled with -
+    // and does nothing when another running profile also holds this shut.
     guard action == .primaryButtonPressed,
-      let session = SoftUnblockGrantStore.activeSession,
-      let snapshot = SharedData.snapshot(for: session.profileId.uuidString)
+      let match = ShieldResolver.tapToOpenMatch(for: target)
     else {
-      completionHandler(.close)
-      return
-    }
-
-    if snapshot.enableAllowMode, case .category = resource {
       completionHandler(.close)
       return
     }
 
     // Only a tap-to-open profile mints a grant from the shield button; a
     // scan-to-open one has to be earned in the app.
-    guard case .grantByButton(let minutes, _) = snapshot.method.interruption else {
+    guard case .grantByButton(let minutes, _) = match.profile.method.interruption else {
       completionHandler(.close)
       return
     }
@@ -68,9 +65,9 @@ class ShieldActionExtension: ShieldActionDelegate {
     let now = Date()
     let grant = SoftUnblockGrant(
       id: UUID(),
-      sessionId: session.sessionId,
-      profileId: session.profileId,
-      resource: resource,
+      sessionId: match.session.sessionId,
+      profileId: match.session.profileId,
+      resource: target.resource,
       createdAt: now,
       expiresAt: now.addingTimeInterval(TimeInterval(durationInMinutes * 60))
     )

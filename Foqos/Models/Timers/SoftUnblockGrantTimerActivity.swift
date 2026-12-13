@@ -9,8 +9,6 @@ private let log = Logger(
 class SoftUnblockGrantTimerActivity: TimerActivity {
   static var id: String = SoftUnblockGrantScheduler.activityId
 
-  private let appBlocker = AppBlockerUtil()
-
   func profileId(from activityName: DeviceActivityName) -> String {
     SoftUnblockGrantScheduler.identifiers(from: activityName)?.profileId.uuidString ?? ""
   }
@@ -65,18 +63,12 @@ class SoftUnblockGrantTimerActivity: TimerActivity {
   }
 
   private func applyActiveGrants(for profile: SharedData.ProfileSnapshot) {
-    let activeGrants = SoftUnblockGrantStore.activeGrants(for: profile.id)
-    let unblockedApplicationTokens = Set(
-      activeGrants.compactMap(\.resource.applicationToken)
-    )
-    let unblockedCategoryTokens = Set(
-      activeGrants.compactMap(\.resource.categoryToken)
-    )
+    // A grant starting or lapsing while the profile is on a break or paused
+    // must not put its restrictions back early; the break's own end does that.
+    if let session = SharedData.activeSharedSession(for: profile.id), session.isReleased {
+      return
+    }
 
-    appBlocker.activateSoftUnblockRestrictions(
-      for: profile,
-      unblockedApplicationTokens: unblockedApplicationTokens,
-      unblockedCategoryTokens: unblockedCategoryTokens
-    )
+    SessionEnforcement.resume(for: profile)
   }
 }

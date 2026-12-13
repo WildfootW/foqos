@@ -87,15 +87,18 @@ class ShieldConfigurationExtension: ShieldConfigurationDataSource {
     applicationToken: ApplicationToken?,
     categoryToken: ActivityCategoryToken?
   ) -> ShieldConfiguration? {
-    for snapshot in SharedData.profileSnapshots.values {
-      guard case .grantByScan(let minutes, _) = snapshot.method.interruption else { continue }
+    // Only profiles that are running and holding this app shut get a say;
+    // one that merely lists the app while idle is not what put the shield up.
+    var blockers: [SharedData.ProfileSnapshot] = []
+    if let categoryToken {
+      blockers += ShieldResolver.blockers(of: .category(categoryToken))
+    }
+    if let applicationToken {
+      blockers += ShieldResolver.blockers(of: .application(applicationToken))
+    }
 
-      let selection = snapshot.selectedActivity
-      let matchesApplication =
-        applicationToken.map { selection.applicationTokens.contains($0) } ?? false
-      let matchesCategory =
-        categoryToken.map { selection.categoryTokens.contains($0) } ?? false
-      guard matchesApplication || matchesCategory else { continue }
+    for snapshot in blockers {
+      guard case .grantByScan(let minutes, _) = snapshot.method.interruption else { continue }
 
       return ShieldConfiguration(
         backgroundBlurStyle: .dark,
@@ -211,20 +214,16 @@ class ShieldConfigurationExtension: ShieldConfigurationDataSource {
     for application: Application,
     in category: ActivityCategory?
   ) -> ShieldConfiguration? {
-    guard let session = SoftUnblockGrantStore.activeSession,
-      let snapshot = SharedData.snapshot(for: session.profileId.uuidString),
-      let presentation = softUnblockPresentation(
-        for: application,
-        in: category,
-        profile: snapshot
-      ),
-      !SoftUnblockGrantStore.hasActiveGrant(
-        for: presentation.resource,
-        profileId: session.profileId
-      )
+    // With several profiles running, the button only appears when every
+    // profile holding this app shut would let a tap open it.
+    guard let presentation = softUnblockPresentation(for: application, in: category),
+      let match = ShieldResolver.tapToOpenMatch(for: presentation.target)
     else {
       return nil
     }
+
+    let snapshot = match.profile
+    let session = match.session
 
     guard case .grantByButton(let accessMinutes, _) = snapshot.method.interruption else {
       return nil
@@ -277,8 +276,8 @@ class ShieldConfigurationExtension: ShieldConfigurationDataSource {
   ) -> ShieldConfiguration {
     let usageText =
       session.maximumUnblockCount == 1
-      ? "You already used your open for this session."
-      : "You used all \(session.maximumUnblockCount) opens for this session."
+      ? "You already used your open."
+      : "You used all \(session.maximumUnblockCount) opens."
     let subtitle = [usageText, allowanceResetDescription(for: session)]
       .compactMap { $0 }
       .joined(separator: " ")
@@ -335,15 +334,12 @@ class ShieldConfigurationExtension: ShieldConfigurationDataSource {
 
   private func softUnblockPresentation(
     for application: Application,
-    in category: ActivityCategory?,
-    profile: SharedData.ProfileSnapshot
-  ) -> (resource: SoftUnblockResource, resourceName: String)? {
+    in category: ActivityCategory?
+  ) -> (target: ShieldResolver.Target, resourceName: String)? {
     if let categoryToken = category?.token {
-      guard !profile.enableAllowMode else { return nil }
-
       let categoryName = category?.localizedDisplayName ?? "this category"
       return (
-        resource: .category(categoryToken),
+        target: .category(categoryToken),
         resourceName: categoryName
       )
     }
@@ -351,7 +347,7 @@ class ShieldConfigurationExtension: ShieldConfigurationDataSource {
     guard let applicationToken = application.token else { return nil }
     let applicationName = application.localizedDisplayName ?? "this app"
     return (
-      resource: .application(applicationToken),
+      target: .application(applicationToken),
       resourceName: applicationName
     )
   }

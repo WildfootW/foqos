@@ -186,17 +186,18 @@ final class SessionTimeCalculatorTests: XCTestCase {
     breakTimeInMinutes: Int = 15,
     allowMultipleBreaks: Bool = false
   ) -> BlockedProfiles {
+    // Breaks are part of the method now, not flags on the profile.
     let method = BlockingMethod(
       start: [.manual],
       stop: [.manual],
-      autoEnd: durationInMinutes.map { AutoEnd.afterMinutes($0) } ?? .never
+      autoEnd: durationInMinutes.map { AutoEnd.afterMinutes($0) } ?? .never,
+      interruption: enableBreaks
+        ? .timedBreak(minutes: breakTimeInMinutes, allowMultiple: allowMultipleBreaks)
+        : .none
     )
 
     return BlockedProfiles(
       name: "Focus",
-      enableBreaks: enableBreaks,
-      breakTimeInMinutes: breakTimeInMinutes,
-      allowMultipleBreaks: allowMultipleBreaks,
       blockingMethod: method
     )
   }

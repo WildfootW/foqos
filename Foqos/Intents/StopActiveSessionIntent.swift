@@ -12,7 +12,7 @@ struct StopActiveSessionIntent: AppIntent {
 
   static var title: LocalizedStringResource = "Stop Active Foqos Session"
   static var description = IntentDescription(
-    "Attempts to stop any currently active Foqos session."
+    "Attempts to stop every currently active Foqos session."
   )
 
   static var openAppWhenRun: Bool = false
@@ -21,29 +21,42 @@ struct StopActiveSessionIntent: AppIntent {
   func perform() async throws -> some IntentResult & ReturnsValue<Bool> & ProvidesDialog {
     let strategyManager = StrategyManager.shared
 
-    // Load the active session
-    strategyManager.loadActiveSession(context: modelContext)
+    // Load the running sessions
+    strategyManager.loadActiveSessions(context: modelContext)
 
-    // Check if there's an active session
-    guard let blockedProfile = strategyManager.activeSession?.blockedProfile,
-      strategyManager.isBlocking
-    else {
+    let runningProfiles = strategyManager.activeSessions.map { $0.blockedProfile }
+    guard !runningProfiles.isEmpty else {
       return .result(value: true, dialog: "No active Foqos session to stop")
     }
 
-    let profileName = blockedProfile.name
+    // Several profiles can be running. Stop every one that allows it, and
+    // say which ones refused.
+    var stoppedNames: [String] = []
+    var refusedNames: [String] = []
 
-    // Check if the profile has background stops disabled
-    if blockedProfile.disableBackgroundStops {
-      return .result(value: false, dialog: "Background stop disabled for profile: \(profileName)")
+    for blockedProfile in runningProfiles {
+      if blockedProfile.disableBackgroundStops {
+        refusedNames.append(blockedProfile.name)
+        continue
+      }
+
+      strategyManager.stopSessionFromBackground(
+        blockedProfile.id,
+        context: modelContext
+      )
+      stoppedNames.append(blockedProfile.name)
     }
 
-    // Stop the session using the manual strategy
-    strategyManager.stopSessionFromBackground(
-      blockedProfile.id,
-      context: modelContext
-    )
+    if stoppedNames.isEmpty {
+      let names = refusedNames.joined(separator: ", ")
+      return .result(value: false, dialog: "Background stop disabled for profile: \(names)")
+    }
 
-    return .result(value: true, dialog: "Stopped profile: \(profileName)")
+    var message = "Stopped profile: \(stoppedNames.joined(separator: ", "))"
+    if !refusedNames.isEmpty {
+      message += ". Background stop disabled for: \(refusedNames.joined(separator: ", "))"
+    }
+
+    return .result(value: refusedNames.isEmpty, dialog: .init(stringLiteral: message))
   }
 }

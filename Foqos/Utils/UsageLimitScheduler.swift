@@ -35,7 +35,7 @@ enum UsageLimitScheduler {
     let event = DeviceActivityEvent(
       applications: selection.applicationTokens,
       categories: selection.categoryTokens,
-      webDomains: [],
+      webDomains: selection.webDomainTokens,
       threshold: DateComponents(minute: allowance),
       includesPastActivity: true
     )

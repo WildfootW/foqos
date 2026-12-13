@@ -21,11 +21,11 @@ struct CheckSessionActiveIntent: AppIntent {
   func perform() async throws -> some IntentResult & ReturnsValue<Bool> & ProvidesDialog {
     let strategyManager = StrategyManager.shared
 
-    // Load the active session (this syncs scheduled sessions)
-    strategyManager.loadActiveSession(context: modelContext)
+    // Load the running sessions (this syncs scheduled sessions)
+    strategyManager.loadActiveSessions(context: modelContext)
 
-    // Check if there's an active blocking session that is NOT on a break
-    let isActive = strategyManager.isBlocking && !strategyManager.isBreakActive
+    // Check if any running session is blocking, i.e. is NOT on a break
+    let isActive = strategyManager.activeSessions.contains { !$0.isBreakActive }
 
     let dialogMessage =
       isActive

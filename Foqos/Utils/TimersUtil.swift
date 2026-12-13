@@ -208,6 +208,19 @@ class TimersUtil {
       withIdentifiers: [identifier])
   }
 
+  /// Cancels specific notifications and the background tasks backing them,
+  /// leaving every other profile's reminders alone.
+  func cancelNotifications(identifiers: [String]) {
+    UNUserNotificationCenter.current().removePendingNotificationRequests(
+      withIdentifiers: identifiers)
+
+    let remainingTasks = backgroundTasks.filter { _, taskInfo in
+      guard let notificationId = taskInfo["notificationId"] as? String else { return true }
+      return !identifiers.contains(notificationId)
+    }
+    backgroundTasks = remainingTasks
+  }
+
   func cancelAllNotifications() {
     UNUserNotificationCenter.current()
       .removeAllPendingNotificationRequests()

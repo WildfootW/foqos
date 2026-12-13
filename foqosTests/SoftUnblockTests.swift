@@ -4,31 +4,6 @@ import XCTest
 @testable import foqos
 
 final class SoftUnblockTests: XCTestCase {
-  func testStrategyConfigurationRoundTrips() {
-    let configuration = SoftUnblockStrategyData(
-      accessDurationInMinutes: 30,
-      maximumUnblockCount: 6,
-      allowanceResetIntervalInHours: 12
-    )
-    let encoded = SoftUnblockStrategyData.encode(configuration)
-
-    XCTAssertEqual(SoftUnblockStrategyData.decode(encoded), configuration)
-  }
-
-  func testStrategyConfigurationFallsBackForMissingData() {
-    let configuration = SoftUnblockStrategyData.decode(nil)
-
-    XCTAssertEqual(
-      configuration.accessDurationInMinutes,
-      SoftUnblockStrategyData.defaultDurationInMinutes
-    )
-    XCTAssertEqual(
-      configuration.maximumUnblockCount,
-      SoftUnblockStrategyData.defaultMaximumUnblockCount
-    )
-    XCTAssertNil(configuration.allowanceResetIntervalInHours)
-  }
-
   func testAllowanceDoesNotResetBeforeBoundary() {
     let start = Date(timeIntervalSince1970: 1_000_000)
     var session = makeSession(startedAt: start, resetHours: 6, usedUnblocks: 2)

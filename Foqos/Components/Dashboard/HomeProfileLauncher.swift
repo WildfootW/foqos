@@ -1,18 +1,44 @@
 import SwiftUI
 import UIKit
 
+/// The Start button pinned to the bottom of the home screen. Running
+/// profiles are listed above the fold by `HomeActiveSessionsView`; this is
+/// only ever the way to start another one.
 struct HomeProfileLauncher: View {
+  let onStartTapped: () -> Void
+
+  private let buttonHeight: CGFloat = 64
+
+  var body: some View {
+    ShimmerLauncherButton(
+      title: "Start",
+      imageName: "PlayStickerIcon",
+      height: buttonHeight,
+      accessibilityLabel: "Start Profile",
+      action: startTapped
+    )
+    .padding(.horizontal, 16)
+    .padding(.top, 8)
+  }
+
+  private func startTapped() {
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    onStartTapped()
+  }
+}
+
+/// One running profile: its name, what it covers, and its clock. Tapping it
+/// opens that profile's session screen.
+struct ActiveProfileCard: View {
   @Environment(\.colorScheme) private var colorScheme
   @EnvironmentObject private var themeManager: ThemeManager
 
-  let activeProfile: BlockedProfiles?
+  let profile: BlockedProfiles
   let displayTime: TimeInterval
   var isBreakActive = false
   var isPauseActive = false
-  let onStartTapped: () -> Void
-  var onActiveTapped: () -> Void = {}
+  var onTapped: () -> Void = {}
 
-  private let inactiveButtonHeight: CGFloat = 64
   private let activeButtonHeight: CGFloat = 88
   private let activeButtonCornerRadius: CGFloat = 24
   private let activeButtonBlobScale: CGFloat = 2.6
@@ -22,28 +48,6 @@ struct HomeProfileLauncher: View {
   private let activeButtonBlobHeightRange: ClosedRange<CGFloat> = 0.65...1.15
 
   var body: some View {
-    Group {
-      if let activeProfile {
-        activeProfileButton(activeProfile)
-      } else {
-        inactiveLauncherButtons
-      }
-    }
-    .padding(.horizontal, 16)
-    .padding(.top, 8)
-  }
-
-  private var inactiveLauncherButtons: some View {
-    ShimmerLauncherButton(
-      title: "Start",
-      imageName: "PlayStickerIcon",
-      height: inactiveButtonHeight,
-      accessibilityLabel: "Start Profile",
-      action: startTapped
-    )
-  }
-
-  private func activeProfileButton(_ profile: BlockedProfiles) -> some View {
     Button(action: activeTapped) {
       ProfileSummaryRow(
         profile: profile,
@@ -62,7 +66,7 @@ struct HomeProfileLauncher: View {
     }
     .buttonStyle(LauncherButtonStyle())
     .foregroundStyle(.primary)
-    .accessibilityLabel(activeAccessibilityLabel(for: profile))
+    .accessibilityLabel(activeAccessibilityLabel)
   }
 
   @ViewBuilder
@@ -142,17 +146,12 @@ struct HomeProfileLauncher: View {
     colorScheme == .dark ? Color.black.opacity(0.56) : Color.white.opacity(0.72)
   }
 
-  private func startTapped() {
-    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    onStartTapped()
-  }
-
   private func activeTapped() {
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    onActiveTapped()
+    onTapped()
   }
 
-  private func activeAccessibilityLabel(for profile: BlockedProfiles) -> String {
+  private var activeAccessibilityLabel: String {
     if let activeStateTitle {
       return "\(activeStateTitle) Profile \(profile.name)"
     }
@@ -160,12 +159,37 @@ struct HomeProfileLauncher: View {
   }
 }
 
-#Preview("Inactive") {
+/// Everything that is running right now, newest first.
+struct HomeActiveSessionsView: View {
+  let sessions: [BlockedProfileSession]
+  let displayTime: (BlockedProfileSession) -> TimeInterval
+  let onSessionTapped: (BlockedProfileSession) -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      SectionTitle("Running")
+
+      VStack(spacing: 12) {
+        ForEach(sessions, id: \.id) { session in
+          ActiveProfileCard(
+            profile: session.blockedProfile,
+            displayTime: displayTime(session),
+            isBreakActive: session.isBreakActive,
+            isPauseActive: session.isPauseActive,
+            onTapped: {
+              onSessionTapped(session)
+            }
+          )
+        }
+      }
+    }
+  }
+}
+
+#Preview("Start") {
   VStack {
     Spacer()
     HomeProfileLauncher(
-      activeProfile: nil,
-      displayTime: 0,
       onStartTapped: {}
     )
   }
@@ -173,19 +197,19 @@ struct HomeProfileLauncher: View {
   .environmentObject(ThemeManager.shared)
 }
 
-#Preview("Active") {
+#Preview("Running") {
   VStack {
     Spacer()
-    HomeProfileLauncher(
-      activeProfile: BlockedProfiles(
+    ActiveProfileCard(
+      profile: BlockedProfiles(
         name: "Work Focus",
         enableLiveActivity: true,
         reminderTimeInSeconds: 3600,
         domains: ["example.com", "social.example"]
       ),
-      displayTime: 3665,
-      onStartTapped: {}
+      displayTime: 3665
     )
+    .padding(.horizontal, 16)
   }
   .background(Color(.systemGroupedBackground))
   .environmentObject(ThemeManager.shared)
@@ -194,17 +218,17 @@ struct HomeProfileLauncher: View {
 #Preview("Paused") {
   VStack {
     Spacer()
-    HomeProfileLauncher(
-      activeProfile: BlockedProfiles(
+    ActiveProfileCard(
+      profile: BlockedProfiles(
         name: "Work Focus",
         enableLiveActivity: true,
         reminderTimeInSeconds: 3600,
         domains: ["example.com", "social.example"]
       ),
       displayTime: 900,
-      isPauseActive: true,
-      onStartTapped: {}
+      isPauseActive: true
     )
+    .padding(.horizontal, 16)
   }
   .background(Color(.systemGroupedBackground))
   .environmentObject(ThemeManager.shared)

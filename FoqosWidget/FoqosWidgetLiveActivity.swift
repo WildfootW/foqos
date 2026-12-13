@@ -50,6 +50,10 @@ struct FoqosWidgetAttributes: ActivityAttributes {
 
   var name: String
   var message: String
+
+  /// Which profile this activity belongs to, so each running profile can
+  /// have, find and end its own. Activities started by older builds have none.
+  var profileId: String? = nil
 }
 
 struct FoqosWidgetLiveActivity: Widget {

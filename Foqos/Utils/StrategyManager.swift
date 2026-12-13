@@ -2,14 +2,22 @@ import SwiftData
 import SwiftUI
 import WidgetKit
 
+/// Owns what is running.
+///
+/// Any number of profiles can run at the same time, each with a session of
+/// its own. Nothing here assumes there is only one: every action names the
+/// profile it is about, and starting or ending one profile leaves the others
+/// exactly as they were.
 class StrategyManager: ObservableObject {
   static var shared = StrategyManager()
 
+  /// Every running session, newest first. A profile appears at most once.
+  @Published var activeSessions: [BlockedProfileSession] = []
 
-  @Published var elapsedTime: TimeInterval = 0
-  @Published var sessionDisplayTime: TimeInterval = 0
+  /// Moves forward once a second while anything is running. Views read
+  /// session clocks through it, so publishing it is what makes them tick.
+  @Published var clock: Date = Date()
   @Published var timer: Timer?
-  @Published var activeSession: BlockedProfileSession?
 
   @Published var showCustomStrategyView: Bool = false
   @Published var customStrategyView: (any View)? = nil
@@ -19,26 +27,61 @@ class StrategyManager: ObservableObject {
 
   @Published var errorMessage: String?
 
-
   private let liveActivityManager = LiveActivityManager.shared
 
   private let timersUtil = TimersUtil()
   private let appBlocker = AppBlockerUtil()
 
+  /// A scan outlives the call that started it, and the scanner's callbacks
+  /// only hold the strategy weakly. Without this the strategy is gone by the
+  /// time a tag or code is read, and the scan silently does nothing.
+  private var strategyInFlight: BlockingStrategy?
+
+  private static let concurrentProfilesMigrationKey = "didMigrateToConcurrentProfiles"
+
+  // MARK: - What is running
+
+  /// Whether anything at all is running.
   var isBlocking: Bool {
-    return activeSession?.isActive == true
+    return !activeSessions.isEmpty
   }
 
-  var isBreakActive: Bool {
-    return activeSession?.isBreakActive == true
+  var activeProfileIds: Set<UUID> {
+    return Set(activeSessions.map { $0.blockedProfile.id })
   }
 
-  var isBreakAvailable: Bool {
-    return activeSession?.isBreakAvailable ?? false
+  func session(forProfileId profileId: UUID) -> BlockedProfileSession? {
+    return activeSessions.first { $0.blockedProfile.id == profileId }
   }
 
-  var isPauseActive: Bool {
-    return activeSession?.isPauseActive == true
+  func session(for profile: BlockedProfiles) -> BlockedProfileSession? {
+    return session(forProfileId: profile.id)
+  }
+
+  func isActive(_ profile: BlockedProfiles) -> Bool {
+    return session(for: profile) != nil
+  }
+
+  func elapsedTime(for session: BlockedProfileSession) -> TimeInterval {
+    return SessionTimeCalculator.elapsedFocusTime(for: session, at: clock)
+  }
+
+  func displayTime(for session: BlockedProfileSession) -> TimeInterval {
+    return SessionTimeCalculator.displayedTime(
+      for: session,
+      elapsedFocusTime: elapsedTime(for: session),
+      at: clock
+    )
+  }
+
+  func elapsedTime(for profile: BlockedProfiles) -> TimeInterval {
+    guard let session = session(for: profile) else { return 0 }
+    return elapsedTime(for: session)
+  }
+
+  func displayTime(for profile: BlockedProfiles) -> TimeInterval {
+    guard let session = session(for: profile) else { return 0 }
+    return displayTime(for: session)
   }
 
   func defaultReminderMessage(forProfile profile: BlockedProfiles?) -> String {
@@ -49,57 +92,36 @@ class StrategyManager: ObservableObject {
     return baseMessage + " by enabling \(profile.name)"
   }
 
-  func loadActiveSession(context: ModelContext) {
-    activeSession = getActiveSession(context: context)
+  // MARK: - Loading
 
-    if activeSession?.isActive == true {
-      startTimer()
+  func loadActiveSessions(context: ModelContext) {
+    migrateFromSingleSessionIfNeeded(context: context)
 
-      // Start live activity for existing session if one exists
-      // live activities can only be started when the app is in the foreground
-      if let session = activeSession {
-        liveActivityManager.startSessionActivity(session: session)
-      }
-    } else {
+    activeSessions = fetchActiveSessions(context: context)
+
+    if activeSessions.isEmpty {
       stopTimer()
-      elapsedTime = 0
-      sessionDisplayTime = 0
+    } else {
+      startTimer()
+    }
 
-      // Close live activity if no session is active and a scheduled session might have ended
-      liveActivityManager.endSessionActivity()
+    // Live activities can only be started while the app is in the foreground,
+    // and a scheduled session may have started or ended while it was not.
+    liveActivityManager.endActivities(exceptFor: activeProfileIds)
+    for session in activeSessions {
+      liveActivityManager.startSessionActivity(session: session)
     }
 
     // Reload widget to reflect any changes from extension (e.g., timer expiration)
     WidgetCenter.shared.reloadTimelines(ofKind: "ProfileControlWidget")
   }
 
-  func toggleBlocking(context: ModelContext, activeProfile: BlockedProfiles?) {
-    if isBlocking {
-      stopBlocking(context: context)
-    } else {
-      startBlocking(context: context, activeProfile: activeProfile)
-    }
-  }
-
-  func toggleBreak(context: ModelContext) {
-    guard let session = activeSession else {
-      print("active session does not exist")
-      return
-    }
-
-    if session.isBreakActive {
-      stopBreak(context: context)
-    } else {
-      startBreak(context: context)
-    }
-  }
-
   func startTimer() {
     stopTimer()
-    updateSessionTimes()
+    clock = Date()
 
     timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-      self?.updateSessionTimes()
+      self?.clock = Date()
     }
   }
 
@@ -108,20 +130,16 @@ class StrategyManager: ObservableObject {
     timer = nil
   }
 
-  private func updateSessionTimes(at date: Date = Date()) {
-    guard let session = activeSession else {
-      elapsedTime = 0
-      sessionDisplayTime = 0
-      return
-    }
+  // MARK: - Starting and stopping
 
-    let focusTime = SessionTimeCalculator.elapsedFocusTime(for: session, at: date)
-    elapsedTime = focusTime
-    sessionDisplayTime = SessionTimeCalculator.displayedTime(
-      for: session,
-      elapsedFocusTime: focusTime,
-      at: date
-    )
+  /// Stops the profile if it is running, starts it if it is not. Other
+  /// running profiles are not part of the decision.
+  func toggleBlocking(context: ModelContext, profile: BlockedProfiles) {
+    if let session = session(for: profile) {
+      stopBlocking(context: context, session: session)
+    } else {
+      startBlocking(context: context, profile: profile)
+    }
   }
 
   func toggleSessionFromDeeplink(
@@ -146,38 +164,24 @@ class StrategyManager: ObservableObject {
         return
       }
 
-      let manualStrategy = getStrategy(context: context)
+      let strategy = getStrategy(context: context)
 
-      if let localActiveSession = getActiveSession(context: context) {
-        if localActiveSession.blockedProfile.disableBackgroundStops {
+      if let runningSession = fetchActiveSession(for: profile, context: context) {
+        if profile.disableBackgroundStops {
           print(
-            "profile: \(localActiveSession.blockedProfile.name) has disable background stops enabled, not stopping it"
+            "profile: \(profile.name) has disable background stops enabled, not stopping it"
           )
           self.errorMessage =
-            "profile: \(localActiveSession.blockedProfile.name) has disable background stops enabled, not stopping it"
+            "profile: \(profile.name) has disable background stops enabled, not stopping it"
           return
         }
 
-        _ =
-          manualStrategy
-          .stopBlocking(
-            context: context,
-            session: localActiveSession
-          )
-
-        if localActiveSession.blockedProfile.id != profile.id {
-          print(
-            "User is switching sessions from deep link"
-          )
-
-          _ = manualStrategy.startBlocking(
-            context: context,
-            profile: profile,
-            forceStart: true
-          )
-        }
+        _ = strategy.stopBlocking(
+          context: context,
+          session: runningSession
+        )
       } else {
-        _ = manualStrategy.startBlocking(
+        _ = strategy.startBlocking(
           context: context,
           profile: profile,
           forceStart: true
@@ -205,10 +209,8 @@ class StrategyManager: ObservableObject {
         return
       }
 
-      if let localActiveSession = getActiveSession(context: context) {
-        print(
-          "session is already active for profile: \(localActiveSession.blockedProfile.name), not starting a new one"
-        )
+      if fetchActiveSession(for: profile, context: context) != nil {
+        print("profile: \(profile.name) is already running, not starting it again")
         return
       }
 
@@ -222,48 +224,40 @@ class StrategyManager: ObservableObject {
         profile.updatedAt = Date()
         BlockedProfiles.updateSnapshot(for: profile)
         try context.save()
-
-        let shortcutTimerStrategy = getStrategy(context: context)
-        _ = shortcutTimerStrategy.startBlocking(
-          context: context,
-          profile: profile,
-          forceStart: true
-        )
-      } else {
-        let manualStrategy = getStrategy(context: context)
-        _ = manualStrategy.startBlocking(
-          context: context,
-          profile: profile,
-          forceStart: true
-        )
       }
+
+      let strategy = getStrategy(context: context)
+      _ = strategy.startBlocking(
+        context: context,
+        profile: profile,
+        forceStart: true
+      )
     } catch {
       self.errorMessage = "Something went wrong fetching profile"
     }
   }
 
+  /// Pauses one running session. With several running, that is the newest
+  /// one that can be paused; if none can, the error says why the newest
+  /// cannot.
   func pauseActiveSessionFromBackground(
     context: ModelContext,
     schedulePause: (BlockedProfiles) throws -> Void =
       DeviceActivityCenterUtil.schedulePauseTimerActivity
   ) throws -> String {
-    guard let session = getActiveSession(context: context) else {
+    let sessions = fetchActiveSessions(context: context)
+    guard let newestSession = sessions.first else {
       throw PauseActiveSessionError.noActiveSession
+    }
+
+    let session =
+      sessions.first(where: { Self.pauseRefusal(for: $0) == nil }) ?? newestSession
+    if let refusal = Self.pauseRefusal(for: session) {
+      throw refusal
     }
 
     let profile = session.blockedProfile
     let profileName = profile.name
-    guard profile.method.interruption != .none else {
-      throw PauseActiveSessionError.unsupportedStrategy(profileName: profileName)
-    }
-
-    guard !session.isPauseActive else {
-      throw PauseActiveSessionError.alreadyPaused(profileName: profileName)
-    }
-
-    guard !session.isBreakActive else {
-      throw PauseActiveSessionError.breakActive(profileName: profileName)
-    }
 
     do {
       try schedulePause(profile)
@@ -275,6 +269,25 @@ class StrategyManager: ObservableObject {
     }
 
     return profileName
+  }
+
+  private static func pauseRefusal(for session: BlockedProfileSession) -> PauseActiveSessionError? {
+    let profile = session.blockedProfile
+    let profileName = profile.name
+
+    if profile.method.interruption == InterruptionMode.none {
+      return .unsupportedStrategy(profileName: profileName)
+    }
+
+    if session.isPauseActive {
+      return .alreadyPaused(profileName: profileName)
+    }
+
+    if session.isBreakActive {
+      return .breakActive(profileName: profileName)
+    }
+
+    return nil
   }
 
   func stopSessionFromBackground(
@@ -293,21 +306,10 @@ class StrategyManager: ObservableObject {
         return
       }
 
-      let manualStrategy = getStrategy(context: context)
-
-      guard let localActiveSession = getActiveSession(context: context) else {
+      guard let runningSession = fetchActiveSession(for: profile, context: context) else {
         print(
           "session is not active for profile: \(profile.name), not stopping it"
         )
-        return
-      }
-
-      if localActiveSession.blockedProfile.id != profile.id {
-        print(
-          "session is not active for profile: \(profile.name), not stopping it"
-        )
-        self.errorMessage =
-          "session is not active for profile: \(profile.name), not stopping it"
         return
       }
 
@@ -320,48 +322,77 @@ class StrategyManager: ObservableObject {
         return
       }
 
-      let _ = manualStrategy.stopBlocking(
+      let strategy = getStrategy(context: context)
+      let _ = strategy.stopBlocking(
         context: context,
-        session: localActiveSession
+        session: runningSession
       )
     } catch {
       self.errorMessage = "Something went wrong fetching profile"
     }
   }
 
+  private func startBlocking(
+    context: ModelContext,
+    profile: BlockedProfiles
+  ) {
+    let strategy = getStrategy(context: context)
+    let view = strategy.startBlocking(
+      context: context,
+      profile: profile,
+      forceStart: false
+    )
+
+    if let customView = view {
+      presentCustomStrategyView(
+        customView,
+        presentationDetents: strategy.startViewPresentationDetents
+      )
+    }
+  }
+
+  private func stopBlocking(context: ModelContext, session: BlockedProfileSession) {
+    let strategy = getStrategy(context: context)
+    let view = strategy.stopBlocking(context: context, session: session)
+
+    if let customView = view {
+      presentCustomStrategyView(
+        customView,
+        presentationDetents: [.medium, .large]
+      )
+    }
+  }
+
+  // MARK: - Emergency release
+
   /// Emergency releases belong to the running session, so the allowance means
   /// "mistakes I can make during this stretch" and refills by starting again
   /// rather than by waiting out a calendar period.
-  func getRemainingEmergencyUnblocks() -> Int {
-    guard let session = activeSession else { return 0 }
-    let policy = session.blockedProfile.method.emergency
+  func getRemainingEmergencyUnblocks(for profile: BlockedProfiles) -> Int {
+    guard let session = session(for: profile) else { return 0 }
+    let policy = profile.method.emergency
     return max(policy.effectiveMaxUses - session.emergencyUsedCount, 0)
   }
 
-  func emergencyUnblock(context: ModelContext) {
-    guard let activeSession = getActiveSession(context: context) else { return }
+  func emergencyUnblock(context: ModelContext, profile: BlockedProfiles) {
+    guard let session = fetchActiveSession(for: profile, context: context) else { return }
 
-    let policy = activeSession.blockedProfile.method.emergency
-    guard policy.effectiveMaxUses - activeSession.emergencyUsedCount > 0 else { return }
+    let policy = profile.method.emergency
+    guard policy.effectiveMaxUses - session.emergencyUsedCount > 0 else { return }
 
-    activeSession.emergencyUsedCount += 1
+    session.emergencyUsedCount += 1
 
     // End the session directly rather than through the profile's stop rule,
-    // which is the whole point of an emergency release.
-    SoftUnblockGrantScheduler.stopAll(sessionId: activeSession.id)
-    SoftUnblockGrantStore.endSession(sessionId: activeSession.id)
-    UsageLimitScheduler.end(profileId: activeSession.blockedProfile.id)
-    activeSession.endSession()
+    // which is the whole point of an emergency release. Only this profile is
+    // released; anything else running stays up.
+    SessionEnforcement.end(profileId: profile.id)
+    session.endSession()
     try? context.save()
-    appBlocker.deactivateRestrictions()
 
-    self.liveActivityManager.endSessionActivity()
-    self.scheduleReminder(profile: activeSession.blockedProfile)
-    self.stopTimer()
-    self.activeSession = nil
-
-    WidgetCenter.shared.reloadTimelines(ofKind: "ProfileControlWidget")
+    handleSessionEnded(profile: profile)
   }
+
+  // MARK: - Strategies
 
   static func strategy(for method: BlockingMethod) -> BlockingStrategy {
     return ConfigurableBlockingStrategy(method: method)
@@ -370,7 +401,8 @@ class StrategyManager: ObservableObject {
   private func getStrategy(context: ModelContext) -> BlockingStrategy {
     var strategy: BlockingStrategy = ConfigurableBlockingStrategy()
 
-    strategy.onSessionCreation = { session in
+    strategy.onSessionCreation = { [weak self] session in
+      guard let self else { return }
       switch session {
       case .paused:
         self.handlePauseStarted(context: context)
@@ -381,20 +413,37 @@ class StrategyManager: ObservableObject {
       }
     }
 
-    strategy.onErrorMessage = { message in
+    strategy.onErrorMessage = { [weak self] message in
+      guard let self else { return }
       self.dismissView()
 
       self.errorMessage = message
     }
 
+    strategyInFlight = strategy
     return strategy
   }
 
-  /// Whether the active session's profile trades scans for breaks, and how
+  // MARK: - Breaks
+
+  func toggleBreak(context: ModelContext, profile: BlockedProfiles) {
+    guard let session = session(for: profile) else {
+      print("active session does not exist")
+      return
+    }
+
+    if session.isBreakActive {
+      stopBreak(context: context, session: session)
+    } else {
+      startBreak(context: context, session: session)
+    }
+  }
+
+  /// Whether the profile's running session trades scans for breaks, and how
   /// many are left. Unlimited when the method sets no cap.
-  var scanBreaksRemaining: Int? {
-    guard let session = activeSession,
-      case .grantByScan(_, let maxCount) = session.blockedProfile.method.interruption
+  func scanBreaksRemaining(for profile: BlockedProfiles) -> Int? {
+    guard let session = session(for: profile),
+      case .grantByScan(_, let maxCount) = profile.method.interruption
     else { return nil }
     guard let maxCount else { return Int.max }
     return max(maxCount - session.scanBreaksUsedCount, 0)
@@ -402,42 +451,36 @@ class StrategyManager: ObservableObject {
 
   /// Starts a break that was just paid for with a valid scan. The scan itself
   /// is collected and checked by the caller; this is the payoff.
-  func startScanBreak(context: ModelContext) {
-    guard let session = activeSession,
-      case .grantByScan(let minutes, _) = session.blockedProfile.method.interruption
+  func startScanBreak(context: ModelContext, profile: BlockedProfiles) {
+    guard let session = session(for: profile),
+      case .grantByScan(let minutes, _) = profile.method.interruption
     else { return }
 
-    if let remaining = scanBreaksRemaining, remaining <= 0 {
+    if let remaining = scanBreaksRemaining(for: profile), remaining <= 0 {
       errorMessage = "No scan breaks left this session."
       return
     }
 
     session.scanBreaksUsedCount += 1
     session.startBreak()
-    appBlocker.deactivateRestrictionsForBreak(
-      for: BlockedProfiles.getSnapshot(for: session.blockedProfile))
+    SessionEnforcement.suspend(for: BlockedProfiles.getSnapshot(for: profile))
     try? context.save()
 
     let durationInSeconds = TimeInterval(minutes * 60)
     DeviceActivityCenterUtil.startBreakTimerActivity(
-      for: session.blockedProfile,
+      for: profile,
       durationInSeconds: durationInSeconds
     )
     scheduleBreakReminder(
-      profile: session.blockedProfile,
+      profile: profile,
       durationInSeconds: durationInSeconds
     )
 
-    WidgetCenter.shared.reloadTimelines(ofKind: "ProfileControlWidget")
-    updateSessionTimes()
-    liveActivityManager.updateBreakState(session: session)
+    sessionDidChange(session)
   }
 
-  private func startBreak(context: ModelContext) {
-    guard let session = activeSession else {
-      print("Breaks only available in active session")
-      return
-    }
+  private func startBreak(context: ModelContext, session: BlockedProfileSession) {
+    let profile = session.blockedProfile
 
     if !session.isBreakAvailable {
       print("Breaks is not availble")
@@ -451,36 +494,26 @@ class StrategyManager: ObservableObject {
     }
 
     session.startBreak()
-    appBlocker.deactivateRestrictionsForBreak(
-      for: BlockedProfiles.getSnapshot(for: session.blockedProfile))
+    SessionEnforcement.suspend(for: BlockedProfiles.getSnapshot(for: profile))
     try? context.save()
 
     // Start the break timer activity
     DeviceActivityCenterUtil.startBreakTimerActivity(
-      for: session.blockedProfile,
+      for: profile,
       durationInSeconds: remainingBreakAllowance
     )
 
     // Schedule a reminder to get back to the profile after the break
     scheduleBreakReminder(
-      profile: session.blockedProfile,
+      profile: profile,
       durationInSeconds: remainingBreakAllowance
     )
 
-    // Refresh widgets when break starts
-    WidgetCenter.shared.reloadTimelines(ofKind: "ProfileControlWidget")
-
-    updateSessionTimes()
-
-    // Update live activity to show break state
-    liveActivityManager.updateBreakState(session: session)
+    sessionDidChange(session)
   }
 
-  private func stopBreak(context: ModelContext) {
-    guard let session = activeSession else {
-      print("Breaks only available in active session")
-      return
-    }
+  private func stopBreak(context: ModelContext, session: BlockedProfileSession) {
+    let profile = session.blockedProfile
 
     if !session.isBreakActive {
       print("Breaks is not availble")
@@ -488,58 +521,53 @@ class StrategyManager: ObservableObject {
     }
 
     session.endBreak()
-    appBlocker.activateRestrictions(for: BlockedProfiles.getSnapshot(for: session.blockedProfile))
+    SessionEnforcement.resume(for: BlockedProfiles.getSnapshot(for: profile))
     try? context.save()
 
     // Remove the break timer activity
-    DeviceActivityCenterUtil.removeBreakTimerActivity(for: session.blockedProfile)
+    DeviceActivityCenterUtil.removeBreakTimerActivity(for: profile)
 
-    // Cancel all notifications that were scheduled during break
-    timersUtil.cancelAllNotifications()
+    // Cancel the reminder that was scheduled for this break
+    timersUtil.cancelNotifications(identifiers: [Self.breakNotificationId(for: profile)])
 
-    // Refresh widgets when break ends
-    WidgetCenter.shared.reloadTimelines(ofKind: "ProfileControlWidget")
-
-    updateSessionTimes()
-
-    // Update live activity to show break has ended
-    liveActivityManager.updateBreakState(session: session)
+    sessionDidChange(session)
   }
+
+  /// A running session's break or pause state moved: bring the widgets, the
+  /// clocks and its Live Activity up to date.
+  private func sessionDidChange(_ session: BlockedProfileSession) {
+    WidgetCenter.shared.reloadTimelines(ofKind: "ProfileControlWidget")
+    clock = Date()
+    liveActivityManager.updateSessionActivity(session: session)
+  }
+
+  // MARK: - Session lifecycle callbacks
 
   private func handlePauseStarted(context: ModelContext) {
     self.dismissView()
 
-    // load the active session since the pause start time was set in a different thread
-    loadActiveSession(context: context)
-
-    // Refresh widgets when pause starts
-    WidgetCenter.shared.reloadTimelines(ofKind: "ProfileControlWidget")
-
-    // Update live activity to show pause state
-    if let session = activeSession {
-      liveActivityManager.updatePauseState(session: session)
-    }
+    // load the active sessions since the pause start time was set in a different thread
+    loadActiveSessions(context: context)
   }
 
   private func handleSessionStarted(session: BlockedProfileSession) {
     self.dismissView()
 
-    if SoftUnblockGrantStore.activeSession?.sessionId != session.id {
-      SoftUnblockGrantScheduler.stopAll()
-      SoftUnblockGrantStore.clearAll()
-    }
+    let profile = session.blockedProfile
 
-    // Remove any timers and notifications that were scheduled
-    self.timersUtil.cancelAll()
+    // The reminder to come back to this profile has done its job. Other
+    // profiles' reminders and timers are theirs to keep.
+    timersUtil.cancelNotifications(identifiers: [Self.reminderNotificationId(for: profile)])
+
     // Update the snapshot of the profile in case some settings were changed
-    BlockedProfiles.updateSnapshot(for: session.blockedProfile)
+    BlockedProfiles.updateSnapshot(for: profile)
 
     self.errorMessage = nil
 
-    self.activeSession = session
+    activeSessions.removeAll { $0.blockedProfile.id == profile.id }
+    activeSessions.insert(session, at: 0)
     self.startTimer()
-    self.liveActivityManager
-      .startSessionActivity(session: session)
+    self.liveActivityManager.startSessionActivity(session: session)
 
     // Refresh widgets when session starts
     WidgetCenter.shared.reloadTimelines(ofKind: "ProfileControlWidget")
@@ -548,30 +576,21 @@ class StrategyManager: ObservableObject {
   private func handleSessionEnded(profile: BlockedProfiles) {
     self.dismissView()
 
-    SoftUnblockGrantScheduler.stopAll()
-    SoftUnblockGrantStore.clearAll()
+    // Everything timed that belonged to this profile's session goes with it.
+    // Other running profiles keep their breaks, auto-ends and reminders.
+    timersUtil.cancelNotifications(identifiers: [Self.breakNotificationId(for: profile)])
+    DeviceActivityCenterUtil.removeSessionTimerActivities(for: profile)
 
-    // Remove any timers and notifications that were scheduled
-    self.timersUtil.cancelAll()
-    self.activeSession = nil
-    self.liveActivityManager.endSessionActivity()
+    activeSessions.removeAll { $0.blockedProfile.id == profile.id }
+    self.liveActivityManager.endSessionActivity(profileId: profile.id)
     self.scheduleReminder(profile: profile)
 
-    self.stopTimer()
-    self.elapsedTime = 0
-    self.sessionDisplayTime = 0
+    if activeSessions.isEmpty {
+      self.stopTimer()
+    }
 
     // Refresh widgets when session ends
     WidgetCenter.shared.reloadTimelines(ofKind: "ProfileControlWidget")
-
-    // Remove all break timer activities
-    DeviceActivityCenterUtil.removeAllBreakTimerActivities()
-
-    // Remove all strategy timer activities
-    DeviceActivityCenterUtil.removeAllStrategyTimerActivities()
-
-    // Remove all pause timer activities
-    DeviceActivityCenterUtil.removeAllPauseTimerActivities()
   }
 
   private func dismissView() {
@@ -589,27 +608,53 @@ class StrategyManager: ObservableObject {
     showCustomStrategyView = true
   }
 
-  private func getActiveSession(context: ModelContext)
-    -> BlockedProfileSession?
-  {
-    // Before fetching the active session, sync any schedule sessions
+  // MARK: - Fetching and syncing
+
+  /// The running sessions as the database has them, newest first, after
+  /// folding in whatever the extensions started or ended meanwhile.
+  private func fetchActiveSessions(context: ModelContext) -> [BlockedProfileSession] {
+    // Before fetching the active sessions, sync any schedule sessions
     syncScheduleSessions(context: context)
 
-    return
-      BlockedProfileSession
-      .mostRecentActiveSession(in: context)
+    var sessions: [BlockedProfileSession] = []
+    var seenProfileIds = Set<UUID>()
+    var closedLeftover = false
+
+    for session in BlockedProfileSession.activeSessions(in: context) {
+      if seenProfileIds.insert(session.blockedProfile.id).inserted {
+        sessions.append(session)
+      } else {
+        // A profile runs once at a time. An older open session behind a
+        // newer one can only be a leftover that never got closed.
+        session.endTime = session.startTime
+        closedLeftover = true
+      }
+    }
+
+    if closedLeftover {
+      try? context.save()
+    }
+
+    return sessions
+  }
+
+  private func fetchActiveSession(
+    for profile: BlockedProfiles,
+    context: ModelContext
+  ) -> BlockedProfileSession? {
+    return fetchActiveSessions(context: context).first { $0.blockedProfile.id == profile.id }
   }
 
   private func syncScheduleSessions(context: ModelContext) {
-    // Process any active scheduled sessions
-    if let activeScheduledSession = SharedData.getActiveSharedSession() {
+    // Process any sessions the extensions know to be running
+    for activeSharedSession in SharedData.getActiveSharedSessions() {
       BlockedProfileSession.upsertSessionFromSnapshot(
         in: context,
-        withSnapshot: activeScheduledSession
+        withSnapshot: activeSharedSession
       )
     }
 
-    // Process any completed scheduled sessions
+    // Process any sessions an extension ended
     let completedScheduleSessions = SharedData.getCompletedSessionsForSchedular()
     for completedScheduleSession in completedScheduleSessions {
       BlockedProfileSession.upsertSessionFromSnapshot(
@@ -622,53 +667,47 @@ class StrategyManager: ObservableObject {
     SharedData.flushCompletedSessionsForSchedular()
   }
 
-  private func resultFromURL(_ url: String) -> NFCResult {
-    return NFCResult(id: url, url: url, DateScanned: Date())
+  /// Runs once, the first time a build that can run profiles side by side
+  /// opens data written by one that could not.
+  private func migrateFromSingleSessionIfNeeded(context: ModelContext) {
+    let defaults = UserDefaults.standard
+    guard !defaults.bool(forKey: Self.concurrentProfilesMigrationKey) else { return }
+    defaults.set(true, forKey: Self.concurrentProfilesMigrationKey)
+
+    syncScheduleSessions(context: context)
+    let sessions = BlockedProfileSession.activeSessions(in: context)
+
+    // Only one session could run back then, and only the newest was ever
+    // treated as running. Anything older and still open is a leftover; left
+    // alone it would now show up as a running profile.
+    let survivor = sessions.first
+    for leftover in sessions.dropFirst() {
+      leftover.endTime = leftover.startTime
+      if leftover.blockedProfile.id != survivor?.blockedProfile.id {
+        SharedData.flushActiveSession(for: leftover.blockedProfile.id)
+      }
+    }
+    if sessions.count > 1 {
+      try? context.save()
+    }
+
+    // Restrictions used to live in one shared store that nothing lifts any
+    // more. Clear it, and put the surviving session's back in its own store.
+    appBlocker.clearLegacyStore()
+    if let survivor, !survivor.isBreakActive, !survivor.isPauseActive {
+      SessionEnforcement.resume(
+        for: BlockedProfiles.getSnapshot(for: survivor.blockedProfile))
+    }
   }
 
-  private func startBlocking(
-    context: ModelContext,
-    activeProfile: BlockedProfiles?
-  ) {
-    guard let definedProfile = activeProfile else {
-      print(
-        "No active profile found, calling stop blocking with no session"
-      )
-      return
-    }
+  // MARK: - Reminders
 
-    let strategy = getStrategy(context: context)
-    let view = strategy.startBlocking(
-      context: context,
-      profile: definedProfile,
-      forceStart: false
-    )
-
-    if let customView = view {
-      presentCustomStrategyView(
-        customView,
-        presentationDetents: strategy.startViewPresentationDetents
-      )
-    }
+  private static func reminderNotificationId(for profile: BlockedProfiles) -> String {
+    return "foqos.reminder.\(profile.id.uuidString)"
   }
 
-  private func stopBlocking(context: ModelContext) {
-    guard let session = activeSession else {
-      print(
-        "No active session found, calling stop blocking with no session"
-      )
-      return
-    }
-
-    let strategy = getStrategy(context: context)
-    let view = strategy.stopBlocking(context: context, session: session)
-
-    if let customView = view {
-      presentCustomStrategyView(
-        customView,
-        presentationDetents: [.medium, .large]
-      )
-    }
+  private static func breakNotificationId(for profile: BlockedProfiles) -> String {
+    return "foqos.break.\(profile.id.uuidString)"
   }
 
   private func scheduleReminder(profile: BlockedProfiles) {
@@ -682,7 +721,8 @@ class StrategyManager: ObservableObject {
       .scheduleNotification(
         title: profileName + " time!",
         message: message,
-        seconds: TimeInterval(reminderTimeInSeconds)
+        seconds: TimeInterval(reminderTimeInSeconds),
+        identifier: Self.reminderNotificationId(for: profile)
       )
   }
 
@@ -699,10 +739,13 @@ class StrategyManager: ObservableObject {
       timersUtil.scheduleNotification(
         title: "Break almost over!",
         message: "Hope you enjoyed your break, starting " + profileName + " in 1 minute.",
-        seconds: breakNotificationTimeInSeconds
+        seconds: breakNotificationTimeInSeconds,
+        identifier: Self.breakNotificationId(for: profile)
       )
     }
   }
+
+  // MARK: - Maintenance
 
   func cleanUpGhostSchedules(context: ModelContext) {
     let allActivities = DeviceActivityCenterUtil.getDeviceActivities()
@@ -757,16 +800,23 @@ class StrategyManager: ObservableObject {
     // Clean up ghost schedules
     cleanUpGhostSchedules(context: context)
 
-    // Clear all restrictions
-    appBlocker.deactivateRestrictions()
+    // Clear every profile's restrictions, tap-to-open grants and usage limits
+    appBlocker.deactivateAllRestrictions()
     SoftUnblockGrantScheduler.stopAll()
     SoftUnblockGrantStore.clearAll()
+    for profileIdString in SharedData.profileSnapshots.keys {
+      guard let profileId = UUID(uuidString: profileIdString) else { continue }
+      UsageLimitScheduler.end(profileId: profileId)
+    }
 
     // Remove all break timer activities
     DeviceActivityCenterUtil.removeAllBreakTimerActivities()
 
     // Remove all strategy timer activities
     DeviceActivityCenterUtil.removeAllStrategyTimerActivities()
+
+    // Remove all pause timer activities
+    DeviceActivityCenterUtil.removeAllPauseTimerActivities()
 
     print("Blocking state reset complete")
   }

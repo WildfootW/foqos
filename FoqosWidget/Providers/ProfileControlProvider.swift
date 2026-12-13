@@ -66,7 +66,8 @@ struct ProfileControlProvider: AppIntentTimelineProvider {
   }
 
   private func createEntry(for configuration: ProfileSelectionIntent) -> ProfileWidgetEntry {
-    let activeSession = SharedData.getActiveSharedSession()
+    // Several profiles can be running; the widget follows one of them.
+    let activeSessions = SharedData.getActiveSharedSessions()
     let profileSnapshots = SharedData.profileSnapshots
 
     var targetProfileId: String?
@@ -79,9 +80,9 @@ struct ProfileControlProvider: AppIntentTimelineProvider {
       profileSnapshot = profileSnapshots[targetProfileId!]
       profileName = selectedProfile.name
     } else {
-      // Fallback: Show active session profile or most recent profile
-      if let activeSession = activeSession {
-        targetProfileId = activeSession.blockedProfileId.uuidString
+      // Fallback: Show the most recently started running profile, or the most recent profile
+      if let newestSession = activeSessions.first {
+        targetProfileId = newestSession.blockedProfileId.uuidString
         profileSnapshot = profileSnapshots[targetProfileId!]
         profileName = profileSnapshot?.name
       } else {
@@ -105,6 +106,11 @@ struct ProfileControlProvider: AppIntentTimelineProvider {
       }
     } else {
       deepLinkURL = URL(string: "foqos://")
+    }
+
+    // The session shown is the widget's own profile's, whatever else is running
+    let activeSession = activeSessions.first {
+      $0.blockedProfileId.uuidString == targetProfileId
     }
 
     // Get focus message

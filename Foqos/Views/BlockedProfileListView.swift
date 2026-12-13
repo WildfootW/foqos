@@ -48,14 +48,10 @@ struct BlockedProfileListView: View {
 
               Welcome(
                 onGuidedTap: {
-                  if canCreateProfiles {
-                    profileCreationDestination = .guided
-                  }
+                  profileCreationDestination = .guided
                 },
                 onAdvancedTap: {
-                  if canCreateProfiles {
-                    profileCreationDestination = .advanced
-                  }
+                  profileCreationDestination = .advanced
                 }
               )
 
@@ -67,7 +63,7 @@ struct BlockedProfileListView: View {
         } else {
           List {
             ForEach(profiles) { profile in
-              ProfileRow(profile: profile, isActive: profile.id == activeSessionProfileId)
+              ProfileRow(profile: profile, isActive: activeProfileIds.contains(profile.id))
                 .contentShape(Rectangle())
                 .onTapGesture {
                   if editMode == .inactive {
@@ -112,22 +108,22 @@ struct BlockedProfileListView: View {
               Image(systemName: "ellipsis.circle")
             }
           }
-          if canCreateProfiles {
-            Menu {
-              Button {
-                profileCreationDestination = .guided
-              } label: {
-                Label("Guided Setup", systemImage: "list.bullet.clipboard")
-              }
-
-              Button {
-                profileCreationDestination = .advanced
-              } label: {
-                Label("Full Profile Editor", systemImage: "slider.horizontal.3")
-              }
+          // A new profile blocks nothing until it is started, so there is
+          // no reason to hold it back while others are running.
+          Menu {
+            Button {
+              profileCreationDestination = .guided
             } label: {
-              Image(systemName: "plus")
+              Label("Guided Setup", systemImage: "list.bullet.clipboard")
             }
+
+            Button {
+              profileCreationDestination = .advanced
+            } label: {
+              Label("Full Profile Editor", systemImage: "slider.horizontal.3")
+            }
+          } label: {
+            Image(systemName: "plus")
           }
         }
       }
@@ -152,28 +148,22 @@ struct BlockedProfileListView: View {
         Button("OK", role: .cancel) {}
       } message: {
         Text(
-          "You cannot delete a profile that is currently active. Please switch to a different profile first."
+          "You cannot delete a profile while it is running. Stop it first."
         )
       }
     }
   }
 
-  private var activeSessionProfileId: UUID? {
-    activeSessions.first?.blockedProfile.id
-  }
-
-  private var canCreateProfiles: Bool {
-    return activeSessionProfileId == nil
+  private var activeProfileIds: Set<UUID> {
+    Set(activeSessions.map { $0.blockedProfile.id })
   }
 
   private func deleteProfiles(at offsets: IndexSet) {
-    let activeSession = BlockedProfileSession.mostRecentActiveSession(
-      in: context)
-
-    // Check if any of the profiles to delete are active
+    // Check if any of the profiles to delete are running
+    let runningProfileIds = activeProfileIds
     for index in offsets {
       let profile = profiles[index]
-      if profile.id == activeSession?.blockedProfile.id {
+      if runningProfileIds.contains(profile.id) {
         showErrorAlert = true
         return
       }

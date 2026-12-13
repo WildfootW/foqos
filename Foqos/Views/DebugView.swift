@@ -27,9 +27,9 @@ struct DebugView: View {
             StrategyManagerDebugCard(strategyManager: strategyManager)
           }
 
-          // Active Session Section (if available)
-          if let session = strategyManager.activeSession {
-            DebugSection(title: "Active Session") {
+          // One section per running session
+          ForEach(strategyManager.activeSessions, id: \.id) { session in
+            DebugSection(title: "Active Session: \(session.blockedProfile.name)") {
               SessionDebugCard(session: session)
             }
           }
@@ -113,7 +113,7 @@ struct DebugView: View {
   }
 
   private func loadActiveProfile() {
-    if let session = strategyManager.activeSession {
+    if let session = strategyManager.activeSessions.first {
       activeProfile = session.blockedProfile
     }
   }
@@ -123,13 +123,14 @@ struct DebugView: View {
 
     // Strategy Manager Section (always shown)
     markdown += "## Strategy Manager\n\n"
-    markdown += "- **Has Active Session:** \(strategyManager.activeSession != nil ? "Yes" : "No")\n"
-    markdown += "- **Elapsed Time:** \(Int(strategyManager.elapsedTime)) seconds\n"
+    markdown += "- **Running Sessions:** \(strategyManager.activeSessions.count)\n"
     markdown += "- **Timer Active:** \(strategyManager.timer != nil ? "Yes" : "No")\n\n"
 
-    // Active Session Section (if available)
-    if let session = strategyManager.activeSession {
-      markdown += "## Active Session\n\n"
+    // One section per running session
+    for session in strategyManager.activeSessions {
+      markdown += "## Active Session: \(session.blockedProfile.name)\n\n"
+      markdown +=
+        "- **Elapsed Time:** \(Int(strategyManager.elapsedTime(for: session))) seconds\n"
       markdown += "- **Session ID:** \(session.id)\n"
       markdown += "- **Tag:** \(session.tag)\n"
       markdown += "- **Is Active:** \(session.isActive ? "Yes" : "No")\n"

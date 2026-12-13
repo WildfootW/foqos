@@ -88,7 +88,7 @@ struct ActiveProfileSessionView: View {
       .padding(.bottom, 20)
     }
     .sheet(isPresented: $showEmergencyView) {
-      EmergencyView()
+      EmergencyView(profile: profile)
         .presentationDetents([.height(350), .large])
     }
     .sheet(isPresented: $showProfileInsights) {

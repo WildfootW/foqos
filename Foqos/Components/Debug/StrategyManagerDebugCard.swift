@@ -8,19 +8,22 @@ struct StrategyManagerDebugCard: View {
       // Blocking Status
       Group {
         DebugRow(label: "Is Blocking", value: "\(strategyManager.isBlocking)")
-        DebugRow(label: "Is Pause Active", value: "\(strategyManager.isPauseActive)")
-        DebugRow(label: "Is Break Active", value: "\(strategyManager.isBreakActive)")
-        DebugRow(label: "Is Break Available", value: "\(strategyManager.isBreakAvailable)")
+        DebugRow(
+          label: "Running Sessions",
+          value: "\(strategyManager.activeSessions.count)"
+        )
+        ForEach(strategyManager.activeSessions, id: \.id) { session in
+          DebugRow(
+            label: session.blockedProfile.name,
+            value: sessionSummary(for: session)
+          )
+        }
       }
 
       Divider()
 
       // Timer Info
       Group {
-        DebugRow(
-          label: "Elapsed Time",
-          value: DateFormatters.formatDuration(strategyManager.elapsedTime)
-        )
         DebugRow(label: "Timer Active", value: "\(strategyManager.timer != nil)")
       }
 
@@ -37,28 +40,29 @@ struct StrategyManagerDebugCard: View {
 
       Divider()
 
-      // Emergency Unblocks
-      DebugRow(
-        label: "Emergency Unblocks Remaining",
-        value: "\(strategyManager.getRemainingEmergencyUnblocks())"
-      )
-
-      Divider()
-
     }
+  }
+
+  private func sessionSummary(for session: BlockedProfileSession) -> String {
+    var parts = [DateFormatters.formatDuration(strategyManager.elapsedTime(for: session))]
+
+    if session.isPauseActive {
+      parts.append("paused")
+    }
+    if session.isBreakActive {
+      parts.append("on break")
+    }
+
+    let emergencyLeft = strategyManager.getRemainingEmergencyUnblocks(
+      for: session.blockedProfile)
+    parts.append("\(emergencyLeft) emergency left")
+
+    return parts.joined(separator: ", ")
   }
 }
 
 #Preview {
   let strategyManager = StrategyManager.shared
-
-  return StrategyManagerDebugCard(strategyManager: strategyManager)
-    .padding()
-}
-
-#Preview("With Active Session") {
-  let strategyManager = StrategyManager.shared
-  strategyManager.elapsedTime = 3665  // 1 hour, 1 minute, 5 seconds
 
   return StrategyManagerDebugCard(strategyManager: strategyManager)
     .padding()

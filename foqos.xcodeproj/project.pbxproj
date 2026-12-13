@@ -142,6 +142,7 @@
 				Models/Shared.swift,
 				Models/SoftUnblockGrant.swift,
 				Models/BlockingMethod.swift,
+				Utils/ShieldResolver.swift,
 				Utils/SoftUnblockGrantStore.swift,
 				Utils/UsageLimitState.swift,
 				Utils/ThemeManager.swift,
@@ -165,8 +166,10 @@
 				Models/Timers/TimerActivityUtil.swift,
 				Models/Timers/UsageLimitTimerActivity.swift,
 				Utils/AppBlockerUtil.swift,
+				Utils/SessionEnforcement.swift,
 				Utils/SoftUnblockGrantScheduler.swift,
 				Utils/SoftUnblockGrantStore.swift,
+				Utils/UsageLimitScheduler.swift,
 				Utils/UsageLimitState.swift,
 			);
 			target = 801713092DE6C78C00B77FE1 /* FoqosDeviceMonitor */;
@@ -208,8 +211,10 @@
 				Models/SoftUnblockGrant.swift,
 				Models/BlockingMethod.swift,
 				Utils/AppBlockerUtil.swift,
+				Utils/ShieldResolver.swift,
 				Utils/SoftUnblockGrantScheduler.swift,
 				Utils/SoftUnblockGrantStore.swift,
+				Utils/UsageLimitState.swift,
 			);
 			target = C8D73DC22F7C155C0028E76A /* FoqosShieldAction */;
 		};

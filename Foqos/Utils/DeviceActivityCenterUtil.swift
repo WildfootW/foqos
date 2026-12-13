@@ -123,6 +123,25 @@ class DeviceActivityCenterUtil {
     stopActivities(for: [deviceActivityName])
   }
 
+  static func removeStrategyTimerActivity(for profile: BlockedProfiles) {
+    let strategyTimerActivity = StrategyTimerActivity()
+    let deviceActivityName = strategyTimerActivity.getDeviceActivityName(
+      from: profile.id.uuidString)
+    stopActivities(for: [deviceActivityName])
+  }
+
+  /// Everything timed that belongs to one profile's running session: its
+  /// break, its auto-end and its pause. The schedule is not a session timer
+  /// and stays.
+  static func removeSessionTimerActivities(for profile: BlockedProfiles) {
+    let profileId = profile.id.uuidString
+    stopActivities(for: [
+      BreakTimerActivity().getDeviceActivityName(from: profileId),
+      StrategyTimerActivity().getDeviceActivityName(from: profileId),
+      PauseTimerActivity().getDeviceActivityName(from: profileId),
+    ])
+  }
+
   static func removeAllStrategyTimerActivities() {
     let center = DeviceActivityCenter()
     let activities = center.activities

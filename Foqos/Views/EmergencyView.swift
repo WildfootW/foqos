@@ -6,8 +6,14 @@ struct EmergencyView: View {
 
   @EnvironmentObject var strategyManager: StrategyManager
 
-  private var emergencyUnblocksRemaining: Int { strategyManager.getRemainingEmergencyUnblocks() }
-  private var hasRemaining: Bool { strategyManager.getRemainingEmergencyUnblocks() > 0 }
+  /// The running profile this release is for. Only it is released; anything
+  /// else that is running stays up.
+  let profile: BlockedProfiles
+
+  private var emergencyUnblocksRemaining: Int {
+    strategyManager.getRemainingEmergencyUnblocks(for: profile)
+  }
+  private var hasRemaining: Bool { emergencyUnblocksRemaining > 0 }
 
   @State private var isPerformingEmergencyUnblock: Bool = false
 
@@ -107,7 +113,7 @@ struct EmergencyView: View {
     isPerformingEmergencyUnblock = true
 
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-      strategyManager.emergencyUnblock(context: context)
+      strategyManager.emergencyUnblock(context: context, profile: profile)
       isPerformingEmergencyUnblock = false
       dismiss()
     }
@@ -120,7 +126,7 @@ struct EmergencyPreviewSheetHost: View {
   var body: some View {
     Color.clear
       .sheet(isPresented: $show) {
-        NavigationView { EmergencyView() }
+        NavigationView { EmergencyView(profile: BlockedProfiles(name: "Focus")) }
           .presentationDetents([.medium, .large])
           .presentationDragIndicator(.visible)
       }

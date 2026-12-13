@@ -41,8 +41,8 @@ struct HomeView: View {
   // Settings View
   @State private var showSettingsView = false
 
-  // Active session view
-  @State private var showActiveProfileSessionView = false
+  // Active session view, for whichever running profile was tapped
+  @State private var sessionProfileToShow: BlockedProfiles? = nil
 
   // Navigate to profile
   @State private var navigateToProfileId: UUID? = nil
@@ -69,28 +69,11 @@ struct HomeView: View {
   // UI States
   @State private var opacityValue = 1.0
 
-  var isBlocking: Bool {
-    return strategyManager.isBlocking
-  }
-
-  var activeSessionProfileId: UUID? {
-    return strategyManager.activeSession?.blockedProfile.id
-  }
-
-  var isBreakAvailable: Bool {
-    return strategyManager.isBreakAvailable
-  }
-
-  var isBreakActive: Bool {
-    return strategyManager.isBreakActive
-  }
-
-  var isPauseActive: Bool {
-    return strategyManager.isPauseActive
-  }
-
-  private var canCreateProfiles: Bool {
-    return !isBlocking
+  /// Profiles that could still be started. The Start button has nothing to
+  /// offer once every profile is already running.
+  private var hasIdleProfiles: Bool {
+    let activeProfileIds = strategyManager.activeProfileIds
+    return profiles.contains { !activeProfileIds.contains($0.id) }
   }
 
   /// Profiles running an allowance right now; only those have anything to
@@ -136,14 +119,23 @@ struct HomeView: View {
         if profiles.isEmpty {
           Welcome(
             onGuidedTap: {
-              if canCreateProfiles {
-                showGuidedProfileCreationView = true
-              }
+              showGuidedProfileCreationView = true
             },
             onAdvancedTap: {
-              if canCreateProfiles {
-                showNewProfileView = true
-              }
+              showNewProfileView = true
+            }
+          )
+          .padding(.horizontal, 16)
+        }
+
+        if !strategyManager.activeSessions.isEmpty {
+          HomeActiveSessionsView(
+            sessions: strategyManager.activeSessions,
+            displayTime: { session in
+              strategyManager.displayTime(for: session)
+            },
+            onSessionTapped: { session in
+              sessionProfileToShow = session.blockedProfile
             }
           )
           .padding(.horizontal, 16)
@@ -166,10 +158,13 @@ struct HomeView: View {
 
           HomeProfilesListView(
             profiles: profiles,
-            isBlocking: isBlocking,
-            activeSessionProfileId: activeSessionProfileId,
-            elapsedTime: strategyManager.elapsedTime,
-            isPauseActive: isPauseActive,
+            activeProfileIds: strategyManager.activeProfileIds,
+            elapsedTime: { profile in
+              strategyManager.elapsedTime(for: profile)
+            },
+            isPauseActive: { profile in
+              strategyManager.session(for: profile)?.isPauseActive ?? false
+            },
             onManageTapped: {
               isProfileListPresent = true
             },
@@ -194,17 +189,10 @@ struct HomeView: View {
       loadApp()
     }
     .safeAreaInset(edge: .bottom) {
-      if !profiles.isEmpty {
+      if hasIdleProfiles {
         HomeProfileLauncher(
-          activeProfile: isBlocking ? strategyManager.activeSession?.blockedProfile : nil,
-          displayTime: strategyManager.sessionDisplayTime,
-          isBreakActive: isBreakActive,
-          isPauseActive: isPauseActive,
           onStartTapped: {
             showStartProfilePicker = true
-          },
-          onActiveTapped: {
-            showActiveProfileSessionView = true
           }
         )
       }
@@ -256,13 +244,14 @@ struct HomeView: View {
         unloadApp()
       }
     }
-    .onChange(of: isBlocking) { _, newValue in
-      if !newValue {
-        showActiveProfileSessionView = false
+    .onChange(of: strategyManager.activeProfileIds) { _, activeProfileIds in
+      // The session on screen ended, by hand or on its own.
+      if let shownProfile = sessionProfileToShow, !activeProfileIds.contains(shownProfile.id) {
+        sessionProfileToShow = nil
       }
     }
     .onReceive(strategyManager.$errorMessage) { errorMessage in
-      guard let message = errorMessage, !showActiveProfileSessionView else { return }
+      guard let message = errorMessage, sessionProfileToShow == nil else { return }
       showErrorAlert(message: message)
     }
     .onAppear {
@@ -283,16 +272,18 @@ struct HomeView: View {
         requestAuthorizer.requestAuthorization()
       }.interactiveDismissDisabled()
     }
-    .fullScreenCover(isPresented: $showActiveProfileSessionView) {
-      if let activeProfile = strategyManager.activeSession?.blockedProfile {
+    .fullScreenCover(item: $sessionProfileToShow) { activeProfile in
+      let activeSession = strategyManager.session(for: activeProfile)
+
+      Group {
         ActiveProfileSessionView(
           profile: activeProfile,
-          elapsedTime: strategyManager.elapsedTime,
-          displayTime: strategyManager.sessionDisplayTime,
-          isBreakAvailable: isBreakAvailable,
-          isScanBreakAvailable: strategyManager.scanBreaksRemaining != nil,
-          isBreakActive: isBreakActive,
-          isPauseActive: isPauseActive,
+          elapsedTime: strategyManager.elapsedTime(for: activeProfile),
+          displayTime: strategyManager.displayTime(for: activeProfile),
+          isBreakAvailable: activeSession?.isBreakAvailable ?? false,
+          isScanBreakAvailable: strategyManager.scanBreaksRemaining(for: activeProfile) != nil,
+          isBreakActive: activeSession?.isBreakActive ?? false,
+          isPauseActive: activeSession?.isPauseActive ?? false,
           onBreakTapped: {
             handleBreakTapped(for: activeProfile)
           },
@@ -315,7 +306,7 @@ struct HomeView: View {
                   showErrorAlert(message: "This code can't buy a break for this profile.")
                   return
                 }
-                strategyManager.startScanBreak(context: context)
+                strategyManager.startScanBreak(context: context, profile: activeProfile)
               case .failure(let error):
                 showErrorAlert(message: error.localizedDescription)
               }
@@ -364,8 +355,7 @@ struct HomeView: View {
     .sheet(isPresented: $showStartProfilePicker) {
       StartProfilePickerView(
         profiles: profiles,
-        isBlocking: isBlocking,
-        activeSessionProfileId: activeSessionProfileId,
+        activeProfileIds: strategyManager.activeProfileIds,
         startingProfileId: navigateToProfileId,
         onGoTapped: { profile in
           startProfile(profile)
@@ -398,13 +388,16 @@ struct HomeView: View {
   }
 
   private func handleBreakTapped(for profile: BlockedProfiles) {
+    let isBreakActive = strategyManager.session(for: profile)?.isBreakActive ?? false
+    let scanBreaksRemaining = strategyManager.scanBreaksRemaining(for: profile)
+
     // An active break always stops the ordinary way.
-    if strategyManager.isBreakActive || strategyManager.scanBreaksRemaining == nil {
-      strategyManager.toggleBreak(context: context)
+    if isBreakActive || scanBreaksRemaining == nil {
+      strategyManager.toggleBreak(context: context, profile: profile)
       return
     }
 
-    if let remaining = strategyManager.scanBreaksRemaining, remaining <= 0 {
+    if let remaining = scanBreaksRemaining, remaining <= 0 {
       showErrorAlert(message: "No scan breaks left this session.")
       return
     }
@@ -433,7 +426,7 @@ struct HomeView: View {
           showErrorAlert(message: "This NFC tag can't buy a break for this profile.")
           return
         }
-        strategyManager.startScanBreak(context: context)
+        strategyManager.startScanBreak(context: context, profile: profile)
       }
     }
     scanBreakScanner.onError = { message in
@@ -444,7 +437,7 @@ struct HomeView: View {
 
   private func strategyButtonPress(_ profile: BlockedProfiles) {
     strategyManager
-      .toggleBlocking(context: context, activeProfile: profile)
+      .toggleBlocking(context: context, profile: profile)
 
     ratingManager.incrementLaunchCount()
   }
@@ -452,7 +445,7 @@ struct HomeView: View {
   private var strategyActionSheetBinding: Binding<Bool> {
     Binding(
       get: {
-        strategyManager.showCustomStrategyView && !showActiveProfileSessionView
+        strategyManager.showCustomStrategyView && sessionProfileToShow == nil
       },
       set: { isPresented in
         if !isPresented {
@@ -463,8 +456,9 @@ struct HomeView: View {
   }
 
   private func startProfile(_ profile: BlockedProfiles) {
-    guard !isBlocking else {
-      showErrorAlert(message: "Stop the active profile before starting another one.")
+    // Other profiles running is no obstacle; only this one already running is.
+    guard !strategyManager.isActive(profile) else {
+      showErrorAlert(message: "\(profile.name) is already running.")
       return
     }
 
@@ -472,12 +466,12 @@ struct HomeView: View {
   }
 
   private func loadApp() {
-    strategyManager.loadActiveSession(context: context)
+    strategyManager.loadActiveSessions(context: context)
   }
 
   private func onAppearApp() {
     requestAuthorizer.refreshAuthorizationStatus()
-    strategyManager.loadActiveSession(context: context)
+    strategyManager.loadActiveSessions(context: context)
     strategyManager.cleanUpGhostSchedules(context: context)
     refreshAlerts()
   }
@@ -496,8 +490,7 @@ struct HomeView: View {
   private func disabledReason(for alert: HomeAlert) -> String? {
     return alertsManager.disabledReason(
       for: alert,
-      profiles: profiles,
-      isBlocking: isBlocking
+      profiles: profiles
     )
   }
 
@@ -505,7 +498,6 @@ struct HomeView: View {
     alertsManager.runPrimaryAction(
       for: alert,
       profiles: profiles,
-      isBlocking: isBlocking,
       requestAuthorizer: requestAuthorizer,
       onScheduleRepaired: {
         loadApp()

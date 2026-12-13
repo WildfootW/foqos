@@ -331,11 +331,13 @@ class BlockedProfiles {
     // Delete the snapshot
     deleteSnapshot(for: profile)
 
-    // Remove the schedule restrictions
+    // Remove the schedule and any timers still pointing at this profile
     DeviceActivityCenterUtil.removeScheduleTimerActivities(for: profile)
+    DeviceActivityCenterUtil.removeSessionTimerActivities(for: profile)
 
-    // Remove any usage limit monitoring and shields
-    UsageLimitScheduler.end(profileId: profile.id)
+    // Lift whatever the profile was holding: its restrictions, tap-to-open
+    // grants, and any usage limit monitoring and shields
+    SessionEnforcement.end(profileId: profile.id)
 
     // Then delete the profile
     context.delete(profile)

@@ -6,8 +6,6 @@ private let log: Logger = Logger(subsystem: "com.foqos.monitor", category: Strat
 class StrategyTimerActivity: TimerActivity {
   static var id: String = "StrategyTimerActivity"
 
-  private let appBlocker = AppBlockerUtil()
-
   func getDeviceActivityName(from profileId: String) -> DeviceActivityName {
     return DeviceActivityName(rawValue: "\(StrategyTimerActivity.id):\(profileId)")
   }
@@ -18,44 +16,21 @@ class StrategyTimerActivity: TimerActivity {
   }
 
   func start(for profile: SharedData.ProfileSnapshot) {
-    let profileId = profile.id.uuidString
-
-    log.info("Start strategy timer activity for \(profileId), profile: \(profileId)")
-
-    if let activeSession = SharedData.getActiveSharedSession(),
-      activeSession.blockedProfileId != profile.id
-    {
-      log.info(
-        "Start strategy timer activity for \(profileId), active session profile does not match device activity profile, not continuing"
-      )
-      return
-    }
-
-    // No need to create a new active session since this is started in the app itself and session already exists
-    // Start restrictions
-    appBlocker.activateRestrictions(for: profile)
+    // The app created the session and put its restrictions in place before
+    // scheduling this; the interval exists only for its end.
+    log.info("Start strategy timer activity for \(profile.id.uuidString)")
   }
 
   func stop(for profile: SharedData.ProfileSnapshot) {
     let profileId = profile.id.uuidString
 
-    guard let activeSession = SharedData.getActiveSharedSession() else {
-      log.info("Stop strategy timer activity for \(profileId), no active session found")
+    guard SharedData.activeSharedSession(for: profile.id) != nil else {
+      log.info("Stop strategy timer activity for \(profileId), profile is not running")
       return
     }
 
-    // Check to make sure the active session is the same as the profile before disabling restrictions
-    if activeSession.blockedProfileId != profile.id {
-      log.info(
-        "Stop strategy timer activity for \(profileId), active session profile does not match device activity profile"
-      )
-      return
-    }
-
-    // End restrictions
-    appBlocker.deactivateRestrictions()
-
-    // End the active strategy session
-    SharedData.endActiveSharedSession()
+    log.info("Stop strategy timer activity for \(profileId), ending its session")
+    SessionEnforcement.end(profileId: profile.id)
+    SharedData.endActiveSharedSession(for: profile.id)
   }
 }

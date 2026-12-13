@@ -181,7 +181,7 @@ enum InterruptionMode: Codable, Equatable {
   /// physical unlock items. `maxCount == nil` means unlimited.
   case grantByScan(minutes: Int, maxCount: Int?)
 
-  static let durationOptions = [1, 2, 5, 10, 15, 30]
+  static let durationOptions = [1, 2, 5, 10, 15, 30, 45, 60, 90]
   static let breakDurationOptions = [5, 10, 15, 30]
   static let countRange = 1...10
 

@@ -1,9 +1,13 @@
 import Foundation
 
+/// Tap-to-open bookkeeping shared between the app and the extensions: how many
+/// opens each running profile has left, and which grants are live.
+///
+/// State is kept per profile, so several tap-to-open profiles can run at once
+/// without spending each other's opens.
 enum SoftUnblockGrantStore {
   struct DebugSnapshot: Equatable {
-    let activeSession: SoftUnblockSessionState?
-    let hasStoredActiveSession: Bool
+    let activeSessions: [SoftUnblockSessionState]
     let grants: [SoftUnblockGrant]
     let storedGrantEntryCount: Int
     let undecodableGrantKeys: [String]
@@ -13,24 +17,46 @@ enum SoftUnblockGrantStore {
     suiteName: "group.dev.ambitionsoftware.foqos"
   )!
 
-  private static let activeSessionKey = "softUnblock.activeSession"
+  /// The single slot from before profiles could run side by side. Only read
+  /// to migrate.
+  private static let legacyActiveSessionKey = "softUnblock.activeSession"
+  private static let sessionKeyPrefix = "softUnblock.session."
   private static let grantKeyPrefix = "softUnblock.grant."
 
-  static var activeSession: SoftUnblockSessionState? {
-    currentSession(at: Date())
-  }
+  // MARK: - Sessions
 
-  static func currentSession(at date: Date) -> SoftUnblockSessionState? {
-    guard let data = suite.data(forKey: activeSessionKey) else { return nil }
-    guard var session = try? JSONDecoder().decode(SoftUnblockSessionState.self, from: data) else {
+  /// The profile's tap-to-open state, with the allowance window rolled
+  /// forward if it has lapsed.
+  static func session(
+    for profileId: UUID,
+    at date: Date = Date()
+  ) -> SoftUnblockSessionState? {
+    migrateLegacySession()
+
+    guard let data = suite.data(forKey: sessionKey(for: profileId)),
+      var session = try? JSONDecoder().decode(SoftUnblockSessionState.self, from: data)
+    else {
       return nil
     }
 
     if session.resetAllowanceIfNeeded(at: date) {
-      saveActiveSession(session)
+      save(session)
     }
 
     return session
+  }
+
+  /// Every running tap-to-open session, oldest first.
+  static var activeSessions: [SoftUnblockSessionState] {
+    migrateLegacySession()
+
+    let now = Date()
+    let profileIds: [UUID] = suite.dictionaryRepresentation().keys.compactMap { key in
+      guard key.hasPrefix(sessionKeyPrefix) else { return nil }
+      return UUID(uuidString: String(key.dropFirst(sessionKeyPrefix.count)))
+    }
+    let sessions: [SoftUnblockSessionState] = profileIds.compactMap { session(for: $0, at: now) }
+    return sessions.sorted { $0.allowanceWindowStartedAt < $1.allowanceWindowStartedAt }
   }
 
   static func beginSession(
@@ -40,7 +66,8 @@ enum SoftUnblockGrantStore {
     allowanceResetIntervalInHours: Int?,
     startedAt: Date
   ) {
-    clearAll()
+    // Only this profile starts over; other profiles keep their opens.
+    endSession(profileId: profileId)
 
     let resetInterval = normalizedResetInterval(allowanceResetIntervalInHours)
     let state = SoftUnblockSessionState(
@@ -57,13 +84,33 @@ enum SoftUnblockGrantStore {
       },
       usedUnblockCount: 0
     )
-    saveActiveSession(state)
+    save(state)
   }
 
+  static func endSession(profileId: UUID) {
+    if let session = session(for: profileId) {
+      removeGrants(for: session.sessionId)
+    }
+    suite.removeObject(forKey: sessionKey(for: profileId))
+  }
+
+  static func isActive(sessionId: String, profileId: UUID) -> Bool {
+    session(for: profileId)?.sessionId == sessionId
+  }
+
+  static func clearAll() {
+    for key in suite.dictionaryRepresentation().keys
+    where key.hasPrefix(grantKeyPrefix) || key.hasPrefix(sessionKeyPrefix) {
+      suite.removeObject(forKey: key)
+    }
+    suite.removeObject(forKey: legacyActiveSessionKey)
+  }
+
+  // MARK: - Grants
+
   static func issue(_ grant: SoftUnblockGrant) -> Bool {
-    guard var session = currentSession(at: grant.createdAt),
+    guard var session = session(for: grant.profileId, at: grant.createdAt),
       session.sessionId == grant.sessionId,
-      session.profileId == grant.profileId,
       session.remainingUnblockCount > 0,
       let grantData = try? JSONEncoder().encode(grant)
     else {
@@ -74,7 +121,7 @@ enum SoftUnblockGrantStore {
     guard let sessionData = try? JSONEncoder().encode(session) else { return false }
 
     suite.set(grantData, forKey: grantKey(sessionId: grant.sessionId, grantId: grant.id))
-    suite.set(sessionData, forKey: activeSessionKey)
+    suite.set(sessionData, forKey: sessionKey(for: grant.profileId))
     return true
   }
 
@@ -82,7 +129,7 @@ enum SoftUnblockGrantStore {
     guard let issuedGrant = grant(id: id, sessionId: sessionId) else { return }
     removeGrant(id: id, sessionId: sessionId)
 
-    guard var session = activeSession,
+    guard var session = session(for: issuedGrant.profileId),
       session.sessionId == sessionId,
       session.containsAllowanceUse(createdAt: issuedGrant.createdAt),
       session.usedUnblockCount > 0
@@ -91,7 +138,7 @@ enum SoftUnblockGrantStore {
     }
 
     session.usedUnblockCount -= 1
-    saveActiveSession(session)
+    save(session)
   }
 
   static func grant(id: UUID, sessionId: String) -> SoftUnblockGrant? {
@@ -104,11 +151,11 @@ enum SoftUnblockGrantStore {
     for profileId: UUID,
     at date: Date = Date()
   ) -> [SoftUnblockGrant] {
-    guard let activeSession = currentSession(at: date), activeSession.profileId == profileId else {
+    guard let session = session(for: profileId, at: date) else {
       return []
     }
 
-    return grants(for: activeSession.sessionId).filter { !$0.isExpired(at: date) }
+    return grants(for: session.sessionId).filter { !$0.isExpired(at: date) }
   }
 
   static func hasActiveGrant(
@@ -123,24 +170,7 @@ enum SoftUnblockGrantStore {
     suite.removeObject(forKey: grantKey(sessionId: sessionId, grantId: id))
   }
 
-  static func endSession(sessionId: String) {
-    removeGrants(for: sessionId)
-
-    guard activeSession?.sessionId == sessionId else { return }
-    suite.removeObject(forKey: activeSessionKey)
-  }
-
-  static func clearAll() {
-    for key in suite.dictionaryRepresentation().keys where key.hasPrefix(grantKeyPrefix) {
-      suite.removeObject(forKey: key)
-    }
-    suite.removeObject(forKey: activeSessionKey)
-  }
-
-  static func isActive(sessionId: String, profileId: UUID) -> Bool {
-    guard let activeSession else { return false }
-    return activeSession.sessionId == sessionId && activeSession.profileId == profileId
-  }
+  // MARK: - Debug
 
   static func debugSnapshot() -> DebugSnapshot {
     let storedValues = suite.dictionaryRepresentation()
@@ -162,12 +192,30 @@ enum SoftUnblockGrantStore {
     }
 
     return DebugSnapshot(
-      activeSession: activeSession,
-      hasStoredActiveSession: storedValues[activeSessionKey] != nil,
+      activeSessions: activeSessions,
       grants: grants.sorted { $0.createdAt < $1.createdAt },
       storedGrantEntryCount: grantEntries.count,
       undecodableGrantKeys: undecodableGrantKeys.sorted()
     )
+  }
+
+  // MARK: - Storage
+
+  /// Moves the single pre-concurrency session under its profile's key the
+  /// first time it is seen.
+  private static func migrateLegacySession() {
+    guard let data = suite.data(forKey: legacyActiveSessionKey) else { return }
+    suite.removeObject(forKey: legacyActiveSessionKey)
+
+    guard let session = try? JSONDecoder().decode(SoftUnblockSessionState.self, from: data)
+    else {
+      return
+    }
+
+    let key = sessionKey(for: session.profileId)
+    if suite.data(forKey: key) == nil {
+      suite.set(data, forKey: key)
+    }
   }
 
   private static func grants(for sessionId: String) -> [SoftUnblockGrant] {
@@ -186,6 +234,10 @@ enum SoftUnblockGrantStore {
     }
   }
 
+  private static func sessionKey(for profileId: UUID) -> String {
+    "\(sessionKeyPrefix)\(profileId.uuidString)"
+  }
+
   private static func grantSessionKeyPrefix(sessionId: String) -> String {
     "\(grantKeyPrefix)\(sessionId)."
   }
@@ -194,9 +246,9 @@ enum SoftUnblockGrantStore {
     "\(grantSessionKeyPrefix(sessionId: sessionId))\(grantId.uuidString)"
   }
 
-  private static func saveActiveSession(_ session: SoftUnblockSessionState) {
+  private static func save(_ session: SoftUnblockSessionState) {
     guard let data = try? JSONEncoder().encode(session) else { return }
-    suite.set(data, forKey: activeSessionKey)
+    suite.set(data, forKey: sessionKey(for: session.profileId))
   }
 
   private static func normalizedResetInterval(_ interval: Int?) -> Int? {

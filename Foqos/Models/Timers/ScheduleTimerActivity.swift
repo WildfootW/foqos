@@ -6,8 +6,6 @@ private let log: Logger = Logger(subsystem: "com.foqos.monitor", category: Sched
 class ScheduleTimerActivity: TimerActivity {
   static var id: String = "ScheduleTimerActivity"
 
-  private let appBlocker = AppBlockerUtil()
-
   func getDeviceActivityName(from profileId: String) -> DeviceActivityName {
     // Since schedules were implemented before the timer activities, the profile id is used as the device activity name for
     // backward compatibility
@@ -49,48 +47,33 @@ class ScheduleTimerActivity: TimerActivity {
 
     log.info("Start schedule timer activity for \(profileId), profile: \(profileId)")
 
-    if let existingSession = SharedData.getActiveSharedSession() {
-      if existingSession.blockedProfileId == profile.id {
-        log.info(
-          "Start schedule timer activity for \(profileId), existing session profile matches device activity profile, continuing active session"
-        )
-        return
-      } else {
-        log.info(
-          "Start schedule timer activity for \(profileId), existing session profile does not match device activity profile, ending active session"
-        )
-        SharedData.endActiveSharedSession()
-      }
+    // Other profiles' sessions are none of this schedule's business; only a
+    // session of its own means there is nothing left to start.
+    if SharedData.activeSharedSession(for: profile.id) != nil {
+      log.info(
+        "Start schedule timer activity for \(profileId), profile is already running, continuing its session"
+      )
+      return
     }
 
-    // Create a new active scheduled session for the profile
-    SharedData.createSessionForSchedular(for: profile.id)
-
-    // Start restrictions
-    appBlocker.activateRestrictions(for: profile)
+    let session = SharedData.createSessionForSchedular(for: profile.id)
+    SessionEnforcement.begin(
+      for: profile,
+      sessionId: session.id,
+      startedAt: session.startTime
+    )
   }
 
   func stop(for profile: SharedData.ProfileSnapshot) {
     let profileId = profile.id.uuidString
 
-    guard let activeSession = SharedData.getActiveSharedSession() else {
-      log.info("Stop schedule timer activity for \(profileId), no active session found")
+    guard SharedData.activeSharedSession(for: profile.id) != nil else {
+      log.info("Stop schedule timer activity for \(profileId), profile is not running")
       return
     }
 
-    // Check to make sure the active session is the same as the profile before disabling restrictions
-    if activeSession.blockedProfileId != profile.id {
-      log.info(
-        "Stop schedule timer activity for \(profileId), active session profile does not match device activity profile"
-      )
-      return
-    }
-
-    // End restrictions
-    appBlocker.deactivateRestrictions()
-
-    // End the active scheduled session
-    SharedData.endActiveSharedSession()
+    SessionEnforcement.end(profileId: profile.id)
+    SharedData.endActiveSharedSession(for: profile.id)
   }
 
   func getScheduleInterval(from schedule: BlockedProfileSchedule) -> (

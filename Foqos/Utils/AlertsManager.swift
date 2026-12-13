@@ -54,8 +54,7 @@ class AlertsManager: ObservableObject {
 
   func disabledReason(
     for alert: HomeAlert,
-    profiles: [BlockedProfiles],
-    isBlocking: Bool
+    profiles: [BlockedProfiles]
   ) -> String? {
     switch alert.type {
     case .screenTimeAccess:
@@ -65,30 +64,26 @@ class AlertsManager: ObservableObject {
         return "The affected profile could not be found."
       }
 
-      if isBlocking {
-        return "Stop the active profile before repairing this schedule."
-      }
-
+      // Re-registering a schedule only concerns its own profile, so nothing
+      // else that is running stands in the way.
       return nil
     }
   }
 
   func canRunPrimaryAction(
     for alert: HomeAlert,
-    profiles: [BlockedProfiles],
-    isBlocking: Bool
+    profiles: [BlockedProfiles]
   ) -> Bool {
-    return disabledReason(for: alert, profiles: profiles, isBlocking: isBlocking) == nil
+    return disabledReason(for: alert, profiles: profiles) == nil
   }
 
   func runPrimaryAction(
     for alert: HomeAlert,
     profiles: [BlockedProfiles],
-    isBlocking: Bool,
     requestAuthorizer: RequestAuthorizer,
     onScheduleRepaired: () -> Void
   ) {
-    guard canRunPrimaryAction(for: alert, profiles: profiles, isBlocking: isBlocking) else {
+    guard canRunPrimaryAction(for: alert, profiles: profiles) else {
       return
     }
 

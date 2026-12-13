@@ -54,8 +54,11 @@ struct BlockedProfileView: View {
     profile != nil
   }
 
+  /// Whether this profile is the one running. Other profiles running does
+  /// not lock this one: a profile's rules only bind it while it is on.
   private var isBlocking: Bool {
-    strategyManager.activeSession?.isActive ?? false
+    guard let profile else { return false }
+    return strategyManager.isActive(profile)
   }
 
   init(profile: BlockedProfiles? = nil) {
@@ -73,7 +76,7 @@ struct BlockedProfileView: View {
               Image(systemName: "lock.fill")
                 .font(.title2)
                 .foregroundColor(.orange)
-              Text("A session is active. Stop it before editing this profile.")
+              Text("This profile is running. Stop it before editing it.")
                 .font(.subheadline)
                 .foregroundColor(.red)
             }

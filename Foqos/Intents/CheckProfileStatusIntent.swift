@@ -20,11 +20,11 @@ struct CheckProfileStatusIntent: AppIntent {
   func perform() async throws -> some IntentResult & ReturnsValue<Bool> & ProvidesDialog {
     let strategyManager = StrategyManager.shared
 
-    // Load the active session (this syncs scheduled sessions)
-    strategyManager.loadActiveSession(context: modelContext)
+    // Load the running sessions (this syncs scheduled sessions)
+    strategyManager.loadActiveSessions(context: modelContext)
 
-    // Check if there's an active session and if it belongs to the specified profile
-    let isActive = strategyManager.activeSession?.blockedProfile.id == profile.id
+    // Several profiles can be running; ask about this one specifically
+    let isActive = strategyManager.session(forProfileId: profile.id) != nil
 
     let dialogMessage =
       isActive

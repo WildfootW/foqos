@@ -6,8 +6,9 @@ struct StartProfilePickerView: View {
   @EnvironmentObject private var themeManager: ThemeManager
 
   let profiles: [BlockedProfiles]
-  let isBlocking: Bool
-  let activeSessionProfileId: UUID?
+  /// Profiles already running. They stay in the list, marked, but only an
+  /// idle one can be started.
+  let activeProfileIds: Set<UUID>
   let startingProfileId: UUID?
   let onGoTapped: (BlockedProfiles) -> Void
 
@@ -15,18 +16,18 @@ struct StartProfilePickerView: View {
 
   init(
     profiles: [BlockedProfiles],
-    isBlocking: Bool,
-    activeSessionProfileId: UUID?,
+    activeProfileIds: Set<UUID>,
     startingProfileId: UUID? = nil,
     onGoTapped: @escaping (BlockedProfiles) -> Void
   ) {
     self.profiles = profiles
-    self.isBlocking = isBlocking
-    self.activeSessionProfileId = activeSessionProfileId
+    self.activeProfileIds = activeProfileIds
     self.startingProfileId = startingProfileId
     self.onGoTapped = onGoTapped
     _selectedProfileId = State(
-      initialValue: profiles.first(where: { $0.id == startingProfileId })?.id ?? profiles.first?.id)
+      initialValue: profiles.first(where: { $0.id == startingProfileId })?.id
+        ?? profiles.first(where: { !activeProfileIds.contains($0.id) })?.id
+        ?? profiles.first?.id)
   }
 
   private var selectedProfile: BlockedProfiles? {
@@ -34,8 +35,13 @@ struct StartProfilePickerView: View {
     return profiles.first(where: { $0.id == selectedProfileId })
   }
 
+  private var selectedProfileIsRunning: Bool {
+    guard let selectedProfileId else { return false }
+    return activeProfileIds.contains(selectedProfileId)
+  }
+
   private var canGo: Bool {
-    selectedProfile != nil && !isBlocking
+    selectedProfile != nil && !selectedProfileIsRunning
   }
 
   var body: some View {
@@ -50,7 +56,7 @@ struct StartProfilePickerView: View {
         } else {
           ScrollView {
             VStack(spacing: 10) {
-              if isBlocking {
+              if selectedProfileIsRunning {
                 activeSessionNotice
               }
 
@@ -58,7 +64,7 @@ struct StartProfilePickerView: View {
                 StartProfilePickerRow(
                   profile: profile,
                   isSelected: profile.id == selectedProfileId,
-                  isActive: profile.id == activeSessionProfileId,
+                  isActive: activeProfileIds.contains(profile.id),
                   onTap: {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.74)) {
@@ -99,7 +105,7 @@ struct StartProfilePickerView: View {
       Image(systemName: "lock.fill")
         .foregroundStyle(themeManager.themeColor)
 
-      Text("A profile is already active. Stop it before starting another one.")
+      Text("This profile is already running. Pick another one to start alongside it.")
         .font(.subheadline)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
@@ -130,7 +136,7 @@ struct StartProfilePickerView: View {
   }
 
   private func goTapped() {
-    guard let selectedProfile, !isBlocking else { return }
+    guard let selectedProfile, !selectedProfileIsRunning else { return }
     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     onGoTapped(selectedProfile)
     dismiss()
@@ -198,8 +204,7 @@ private struct StartProfilePickerRow: View {
       BlockedProfiles(name: "Work"),
       BlockedProfiles(name: "Study"),
     ],
-    isBlocking: false,
-    activeSessionProfileId: nil,
+    activeProfileIds: [],
     onGoTapped: { _ in }
   )
   .environmentObject(ThemeManager.shared)

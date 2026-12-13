@@ -6,8 +6,6 @@ private let log = Logger(subsystem: "com.foqos.monitor", category: BreakTimerAct
 class BreakTimerActivity: TimerActivity {
   static var id: String = "BreakScheduleActivity"
 
-  private let appBlocker = AppBlockerUtil()
-
   func getDeviceActivityName(from profileId: String) -> DeviceActivityName {
     return DeviceActivityName(rawValue: "\(BreakTimerActivity.id):\(profileId)")
   }
@@ -19,61 +17,46 @@ class BreakTimerActivity: TimerActivity {
   func start(for profile: SharedData.ProfileSnapshot) {
     let profileId = profile.id.uuidString
 
-    guard let activeSession = SharedData.getActiveSharedSession() else {
+    guard let activeSession = SharedData.activeSharedSession(for: profile.id) else {
       log.info(
-        "Start break timer activity for \(profileId), no active session found to start break")
-      return
-    }
-
-    // Check to make sure the active session is the same as the profile before starting break
-    if activeSession.blockedProfileId != profile.id {
-      log.info(
-        "Start break timer activity for \(profileId), active session profile does not match profile to start break"
-      )
+        "Start break timer activity for \(profileId), profile is not running, no break to start")
       return
     }
 
     // End restrictions for break, preserving strict mode if enabled
-    appBlocker.deactivateRestrictionsForBreak(for: profile)
+    SessionEnforcement.suspend(for: profile)
 
     if activeSession.breakStartTime == nil || activeSession.breakEndTime != nil {
       if profile.allowMultipleBreaks == true {
-        SharedData.resetBreak()
+        SharedData.resetBreak(for: profile.id)
       }
 
       let now = Date()
-      SharedData.setBreakStartTime(date: now)
+      SharedData.setBreakStartTime(date: now, for: profile.id)
     }
   }
 
   func stop(for profile: SharedData.ProfileSnapshot) {
     let profileId = profile.id.uuidString
 
-    guard let activeSession = SharedData.getActiveSharedSession() else {
+    guard let activeSession = SharedData.activeSharedSession(for: profile.id) else {
       log.info(
-        "Stop break timer activity for \(profileId), no active session found to stop break")
-      return
-    }
-
-    // Check to make sure the active session is the same as the profile before stopping the break
-    if activeSession.blockedProfileId != profile.id {
-      log.info(
-        "Stop break timer activity for \(profileId), active session profile does not match profile to start break"
-      )
+        "Stop break timer activity for \(profileId), profile is not running, no break to stop")
       return
     }
 
     // Check is a break is active before stopping the break
     if activeSession.breakStartTime != nil && activeSession.breakEndTime == nil {
       // Start restrictions again since break is ended
-      appBlocker.activateRestrictions(for: profile)
+      SessionEnforcement.resume(for: profile)
 
       // Set the break end time
       let now = Date()
       SharedData.endBreak(
         date: now,
         allowMultipleBreaks: profile.allowMultipleBreaks == true,
-        totalAllowanceInSeconds: TimeInterval(profile.breakTimeInMinutes * 60)
+        totalAllowanceInSeconds: TimeInterval(profile.breakTimeInMinutes * 60),
+        for: profile.id
       )
     }
   }
