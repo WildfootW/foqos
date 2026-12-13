@@ -18,6 +18,12 @@ on:
         description: Runner label to build on
         type: string
         default: macos-latest
+      tests:
+        # PR Check only runs on pull requests to main. This runs the same
+        # lint and unit tests on any branch, before there is a PR to open.
+        description: Also run lint and the unit tests
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -82,3 +88,15 @@ jobs:
           name: simulator-smoke
           path: ${{ runner.temp }}/shots/
           if-no-files-found: ignore
+
+      - name: Run unit tests
+        if: ${{ inputs.tests }}
+        run: make test
+
+      - name: Install swift-format
+        if: ${{ inputs.tests && !cancelled() }}
+        run: brew install swift-format
+
+      - name: Check Swift formatting
+        if: ${{ inputs.tests && !cancelled() }}
+        run: make lint
