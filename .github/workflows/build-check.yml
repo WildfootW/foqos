@@ -9,10 +9,19 @@ name: Build Check
 on:
   push:
   workflow_dispatch:
+    inputs:
+      runner:
+        # GitHub's Apple silicon runners sometimes have no capacity: the job
+        # waits fifteen minutes and fails without ever starting. The Intel
+        # pool is separate and carries the same Xcode, so a manual run can
+        # ask for it instead, for example `-f runner=macos-26-intel`.
+        description: Runner label to build on
+        type: string
+        default: macos-latest
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
 
     steps:
       - name: Checkout repository
