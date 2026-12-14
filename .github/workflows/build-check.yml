@@ -91,12 +91,28 @@ jobs:
 
       - name: Run unit tests
         if: ${{ inputs.tests }}
-        run: make test
-
-      - name: Install swift-format
-        if: ${{ inputs.tests && !cancelled() }}
-        run: brew install swift-format
+        run: |
+          # Test on the simulator the smoke step already booted, and on that
+          # one alone. Left to itself xcodebuild clones the device to run the
+          # tests in parallel and gives the clone 60 seconds to boot, which a
+          # slow runner does not manage.
+          UDID=$(xcrun simctl list devices booted \
+            | grep -oE '[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}' | head -1)
+          echo "testing on simulator $UDID"
+          xcodebuild -project foqos.xcodeproj -scheme foqos \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            -parallel-testing-enabled NO \
+            test -only-testing:foqosTests
 
       - name: Check Swift formatting
         if: ${{ inputs.tests && !cancelled() }}
-        run: make lint
+        run: |
+          # The swift-format that ships inside Xcode. Homebrew has no prebuilt
+          # one for Intel and spends close to three hours compiling it there.
+          if xcrun --find swift-format > /dev/null 2>&1; then
+            xcrun swift-format lint --recursive .
+          else
+            swift format lint --recursive .
+          fi
